@@ -40,6 +40,13 @@ Private Sub RunSqlCore(ByVal cn As Object, ByVal ws As Worksheet)
     Loop
     If Len(sql) = 0 Then Notify "SQL を " & SQL_TEXT_CELL & " セルに書いてください。", vbExclamation: Exit Sub
 
+    If Not CanRunAnySql() Then
+        If Not IsReadOnlySql(sql) Then
+            Notify "この " & EditionName() & " では SELECT 文だけ実行できます（SELECT ... INTO も不可）。", vbExclamation
+            Exit Sub
+        End If
+    End If
+
     ClearSqlResult ws
     ws.Range(SQL_STATUS_CELL).Font.Color = RGB(0, 97, 0)
 

@@ -29,6 +29,7 @@ Public Const TYPE_LIST As String = "テキスト,長いテキスト,長整数,�
 Public Sub Excess_CreateTables()
     Dim cn As Object
     On Error GoTo EH
+    If Denied(CanCreateTables(), "テーブルの作成") Then Exit Sub
     If Not RequireDb() Then Exit Sub
     BeginBusy
     Set cn = OpenConn()
@@ -66,7 +67,12 @@ Private Sub CreateTablesCore(ByVal cn As Object)
         If TableExists(cn, t) Then existing.Add t
     Next
 
-    If existing.Count > 0 Then
+    If existing.Count > 0 And Not CanDropTables() Then
+        ' 削除が使えない版：今あるテーブルはそのまま
+        If Ask("次のテーブルはもう DB にあります。" & vbCrLf & JoinCollection(existing, "、", 15) & vbCrLf & vbCrLf & _
+               "今あるテーブルはそのままにして、ないものだけ作ります。よろしいですか？", _
+               vbOKCancel, vbOK) <> vbOK Then Exit Sub
+    ElseIf existing.Count > 0 Then
         ans = Ask("次のテーブルはもう DB にあります。" & vbCrLf & JoinCollection(existing, "、", 15) & vbCrLf & vbCrLf & _
                   "［はい］削除して作り直す（中のデータは消えます）" & vbCrLf & _
                   "［いいえ］今あるテーブルはそのままにして、ないものだけ作る" & vbCrLf & _

@@ -188,6 +188,109 @@ try {
     $m = Msg
     Check '定義エラー 4 件' ($m -like '*行 6*' -and $m -like '*行 7*' -and $m -like '*行 8*' -and $m -like '*行 9*') $m
 
+    # ---- ツール2・ツール3 ----------------------------------------------------
+    function RunIn($w, $macro) { $xl.Run("'$($w.Name)'!$macro") }
+    function MsgIn($w) { [string]$xl.Run("'$($w.Name)'!Excess_LastMessage") }
+    function Actions($w) { @($w.Worksheets.Item('メニュー').Shapes | ForEach-Object { [string]$_.OnAction }) }
+    function HasAction($w, $m) { @((Actions $w) | Where-Object { $_ -like "*$m" }).Count -gt 0 }
+    function HasSheet($w, $n) { @($w.Worksheets | Where-Object { $_.Name -eq $n }).Count -gt 0 }
+    function AddDef($w, $tbl, $col) {
+        $d = $w.Worksheets.Item('テーブル定義')
+        $r = $d.Cells.Item($d.Rows.Count, 2).End(-4162).Row + 1
+        $d.Cells.Item($r, 1).Value2 = $tbl; $d.Cells.Item($r, 2).Value2 = $col; $d.Cells.Item($r, 3).Value2 = '長整数'
+    }
+
+    Write-Host "[15] ツール2・3 を作る"
+    $null = Run 'Excess_LoadDefinitions'          # 定義シートを DB の内容に戻しておく
+    $null = Run1 'SetDbPath' $db
+    $dc.Range('A6').Value2 = 'のこるか'          # 入力データはコピーに残らないはず
+    $t2 = Join-Path $work 'tool2.xlsm'; $t3 = Join-Path $work 'tool3.xlsm'; $t3b = Join-Path $work 'tool3b.xlsm'
+    $null = $xl.Run("'$($wb.Name)'!MakeToolAt", $t2, 2, $false, $false)
+    Check 'ツール2 ができた' ((Test-Path $t2) -and (Msg) -like '*ツール2*作りました*') (Msg)
+    $null = $xl.Run("'$($wb.Name)'!MakeToolAt", $t3, 3, $false, $false)
+    Check 'ツール3 ができた' ((Test-Path $t3) -and (Msg) -like '*テーブル作成: 無効*テーブル削除: 無効*') (Msg)
+    $null = $xl.Run("'$($wb.Name)'!MakeToolAt", $t3b, 3, $true, $false)
+    Check 'ツール3（作成のみ有効）ができた' ((Test-Path $t3b) -and (Msg) -like '*テーブル作成: 有効*テーブル削除: 無効*') (Msg)
+    Check 'ツール1 は版 1 のまま' ((Run 'Edition') -eq 1)
+
+    Write-Host "[16] ツール2（既存DB版）"
+    $w2 = $xl.Workbooks.Open($t2)
+    $null = $xl.Run("'$($w2.Name)'!Excess_SetSilent", $true)
+    Check '版 2' ((RunIn $w2 'Edition') -eq 2)
+    $m2 = $w2.Worksheets.Item('メニュー')
+    Check 'DB パスは相対で引き継ぐ' ($m2.Range('C4').Text -eq 'test.accdb') $m2.Range('C4').Text
+    Check 'テーブル一覧' ($m2.Range('C10').Text -like '3 テーブル*') $m2.Range('C10').Text
+    Check '新規DB作成・DB削除・ツール作成のボタンがない' (-not (HasAction $w2 'Excess_NewDatabase') -and -not (HasAction $w2 'Excess_DeleteDatabase') -and -not (HasAction $w2 'Excess_MakeTool3')) ((Actions $w2) -join ',')
+    Check 'テーブル削除のボタンはある' (HasAction $w2 'Excess_DropTargetTable')
+    Check 'DDLプレビューは消える' (-not (HasSheet $w2 'DDLプレビュー'))
+    Check '入力データは消える' ($w2.Worksheets.Item('D_顧客').Range('A6').Text -eq '')
+    $x = Join-Path $work 'x.accdb'
+    $null = $xl.Run("'$($w2.Name)'!CreateDatabaseAt", $x)
+    Check 'DB は作れない' (-not (Test-Path $x) -and (MsgIn $w2) -like '*使えません*') (MsgIn $w2)
+    $null = $xl.Run("'$($w2.Name)'!MakeToolAt", (Join-Path $work 'y.xlsm'), 3, $true, $true)
+    Check 'ツールは作れない' (-not (Test-Path (Join-Path $work 'y.xlsm')) -and (MsgIn $w2) -like '*使えません*') (MsgIn $w2)
+    AddDef $w2 'T2表' 'n'
+    $null = RunIn $w2 'Excess_CreateTables'
+    Check 'テーブルは作れる' ((MsgIn $w2) -like '*作成: 1 テーブル*T2表*') (MsgIn $w2)
+    $m2.Range('C7').Value2 = 'T2表'
+    $null = RunIn $w2 'Excess_DropTargetTable'
+    Check 'テーブルは削除できる' ((MsgIn $w2) -like '*T2表*削除しました*') (MsgIn $w2)
+    $s2 = $w2.Worksheets.Item('SQL')
+    $s2.Range('B4').Value2 = "UPDATE 商品 SET 在庫数 = 98 WHERE 商品コード = 'B002'"
+    $null = RunIn $w2 'Excess_RunSql'
+    Check 'UPDATE できる' ($s2.Range('B13').Text -like '*対象 1 件*') $s2.Range('B13').Text
+    $w2.Close($false)
+
+    Write-Host "[17] ツール3（配布版・作成も削除も無効）"
+    $w3 = $xl.Workbooks.Open($t3)
+    $null = $xl.Run("'$($w3.Name)'!Excess_SetSilent", $true)
+    Check '版 3' ((RunIn $w3 'Edition') -eq 3)
+    Check 'テーブル定義シートがない' (-not (HasSheet $w3 'テーブル定義'))
+    Check 'テーブル削除・Access のボタンがない' (-not (HasAction $w3 'Excess_DropTargetTable') -and -not (HasAction $w3 'Excess_OpenInAccess') -and -not (HasAction $w3 'Excess_GoDef')) ((Actions $w3) -join ',')
+    Check '設定が見える' (($w3.Worksheets.Item('メニュー').UsedRange.Value2 | Out-String) -like '*テーブル作成 無効*テーブル削除 無効*')
+    $null = RunIn $w3 'Excess_CreateTables'
+    Check 'テーブル作成は拒否' ((MsgIn $w3) -like '*テーブルの作成*使えません*') (MsgIn $w3)
+    $w3.Worksheets.Item('メニュー').Range('C7').Value2 = '注文'
+    $null = RunIn $w3 'Excess_DropTargetTable'
+    Check 'テーブル削除は拒否' ((MsgIn $w3) -like '*テーブルの削除*使えません*' -and (Query "SELECT COUNT(*) FROM [注文]") -eq 2) (MsgIn $w3)
+    $s3 = $w3.Worksheets.Item('SQL')
+    $s3.Range('B4').Value2 = "SELECT * FROM 商品 WHERE 商品名 <> 'INTO x'"
+    $null = RunIn $w3 'Excess_RunSql'
+    Check 'SELECT はできる' ($s3.Range('B13').Text -like '4 件*') $s3.Range('B13').Text
+    $s3.Range('B4').Value2 = "UPDATE 商品 SET 在庫数 = 1"
+    $null = RunIn $w3 'Excess_RunSql'
+    Check 'UPDATE は拒否' ((MsgIn $w3) -like '*SELECT 文だけ*' -and (Query "SELECT 在庫数 FROM [商品] WHERE 商品コード='B002'") -eq 98) (MsgIn $w3)
+    $s3.Range('B4').Value2 = "SELECT * INTO 複製 FROM 商品"
+    $null = RunIn $w3 'Excess_RunSql'
+    $made = $true; try { $null = Query "SELECT COUNT(*) FROM [複製]" } catch { $made = $false }
+    Check 'SELECT INTO は拒否' ((MsgIn $w3) -like '*SELECT 文だけ*' -and -not $made) (MsgIn $w3)
+    $p3 = $w3.Worksheets.Item('D_商品')
+    $p3.Activate()
+    $p3.Range('A6').Value2 = 'D005'; $p3.Range('B6').Value2 = 'なし'; $p3.Range('C6').Value2 = 10
+    $null = RunIn $w3 'Excess_InsertActiveSheet'
+    Check 'データ投入はできる' ((MsgIn $w3) -like '*追加: 1 件*') (MsgIn $w3)
+    $null = $xl.Run("'$($w3.Name)'!Excess_ApplyEdition", 1, $true, $true, '')
+    Check '上の版には戻せない' ((RunIn $w3 'Edition') -eq 3 -and -not (HasSheet $w3 'テーブル定義')) (MsgIn $w3)
+    $w3.Close($false)
+
+    Write-Host "[18] ツール3（テーブル作成だけ有効）"
+    $w3b = $xl.Workbooks.Open($t3b)
+    $null = $xl.Run("'$($w3b.Name)'!Excess_SetSilent", $true)
+    Check 'テーブル定義シートがある' (HasSheet $w3b 'テーブル定義')
+    Check 'テーブル削除のボタンはない' (-not (HasAction $w3b 'Excess_DropTargetTable') -and (HasAction $w3b 'Excess_GoDef'))
+    AddDef $w3b 'T3表' 'n'
+    $null = RunIn $w3b 'Excess_CreateTables'
+    Check '既存はそのまま、新しいテーブルだけ作る' ((MsgIn $w3b) -like '*作成: 1 テーブル*T3表*そのまま*' -and (Query "SELECT COUNT(*) FROM [顧客]") -eq 2) (MsgIn $w3b)
+    $w3b.Worksheets.Item('メニュー').Range('C7').Value2 = 'T3表'
+    $null = RunIn $w3b 'Excess_DropTargetTable'
+    Check 'テーブル削除は拒否' ((MsgIn $w3b) -like '*使えません*') (MsgIn $w3b)
+    $w3b.Close($false)
+
+    Write-Host "[19] ツール1 で DB を削除"
+    $null = Run1 'SetDbPath' $db2
+    $null = Run 'Excess_DeleteDatabase'
+    Check 'DB ファイルが消える' (-not (Test-Path $db2) -and $menu.Range('C4').Text -eq '') (Msg)
+
     $wb.Close($false)
 }
 finally {

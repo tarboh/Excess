@@ -13,6 +13,7 @@ Private Const MENU_LIST_FIRST As Long = 13
 Public Sub Excess_NewDatabase()
     Dim p As Variant
     On Error GoTo EH
+    If Denied(CanManageDb(), "DB の作成") Then Exit Sub
     p = Application.GetSaveAsFilename(InitialFileName:=ThisWorkbook.Path & "\NewDatabase.accdb", _
                                       FileFilter:="Access データベース (*.accdb),*.accdb", Title:="作る DB ファイルの場所と名前")
     If VarType(p) = vbBoolean Then Exit Sub
@@ -25,6 +26,7 @@ End Sub
 
 ' DB ファイルを作って、メニューの DB パスに入れる（テストからも呼ぶ）
 Public Function CreateDatabaseAt(ByVal p As String) As Boolean
+    If Denied(CanManageDb(), "DB の作成") Then Exit Function
     If FileExists(p) Then
         If Ask("同じ名前のファイルがあります。消して作り直しますか？" & vbCrLf & p, vbYesNo Or vbDefaultButton2 Or vbExclamation, vbYes) <> vbYes Then Exit Function
         Kill p
@@ -44,7 +46,33 @@ Public Sub Excess_SelectDatabase()
     Excess_RefreshTableList
 End Sub
 
+' DB ファイルを削除する（ツール1 だけ）
+Public Sub Excess_DeleteDatabase()
+    Dim p As String, lk As String
+    On Error GoTo EH
+    If Denied(CanManageDb(), "DB の削除") Then Exit Sub
+    If Not RequireDb() Then Exit Sub
+    p = GetDbPath()
+    lk = Left$(p, InStrRev(p, ".")) & IIf(LCase$(Right$(p, 4)) = ".mdb", "ldb", "laccdb")
+    If FileExists(lk) Then
+        Notify "DB が使用中です（Access などで開かれています）。閉じてからもう一度押してください。" & vbCrLf & p, vbExclamation
+        Exit Sub
+    End If
+    If Ask("DB ファイルを削除します。中のテーブルとデータはすべて消え、元に戻せません（ごみ箱にも入りません）。" & vbCrLf & _
+           p & vbCrLf & vbCrLf & "本当に削除しますか？", vbYesNo Or vbDefaultButton2 Or vbExclamation, vbYes) <> vbYes Then Exit Sub
+    Kill p
+    SetDbPath ""
+    ClearTableList
+    GetSheet(SH_MENU).Range("C10").Value = ""
+    WriteLog "DB削除", p
+    Notify "DB ファイルを削除しました。" & vbCrLf & p & vbCrLf & vbCrLf & "（入力シートは残してあります）"
+    Exit Sub
+EH:
+    Notify "DB ファイルを削除できませんでした。" & vbCrLf & Err.Description, vbCritical
+End Sub
+
 Public Sub Excess_OpenInAccess()
+    If Denied(Edition() <> ED_USER, "Access で開く") Then Exit Sub
     If Not RequireDb() Then Exit Sub
     ThisWorkbook.FollowHyperlink GetDbPath()
 End Sub
@@ -66,13 +94,20 @@ EH:
     Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
 End Sub
 
-Public Sub RefreshTableListCore(ByVal cn As Object)
-    Dim ws As Worksheet, t As Variant, r As Long, infos As Collection
+Private Sub ClearTableList()
+    Dim ws As Worksheet
     Set ws = GetSheet(SH_MENU)
     With ws.Range(ws.Cells(MENU_LIST_FIRST, 2), ws.Cells(ws.Rows.Count, 5))
         .ClearContents
         .Borders.LineStyle = xlNone
     End With
+    ThisWorkbook.Names(NM_TABLELIST).RefersTo = "='" & SH_MENU & "'!$B$" & MENU_LIST_FIRST
+End Sub
+
+Public Sub RefreshTableListCore(ByVal cn As Object)
+    Dim ws As Worksheet, t As Variant, r As Long, infos As Collection
+    Set ws = GetSheet(SH_MENU)
+    ClearTableList
     r = MENU_LIST_FIRST
     For Each t In GetTableNames(cn)
         Set infos = GetColumnInfos(cn, CStr(t))
@@ -151,6 +186,7 @@ End Sub
 Public Sub Excess_DropTargetTable()
     Dim cn As Object, t As String, one As New Collection, dropped As Collection, ws As Worksheet, msg As String
     On Error GoTo EH
+    If Denied(CanDropTables(), "テーブルの削除") Then Exit Sub
     If Not RequireDb() Then Exit Sub
     t = TargetTable()
     If Len(t) = 0 Then Exit Sub
@@ -179,6 +215,7 @@ EH:
 End Sub
 
 Public Sub Excess_GoDef()
+    If Denied(Not GetSheet(SH_DEF) Is Nothing, "テーブル定義") Then Exit Sub
     GetSheet(SH_DEF).Activate
 End Sub
 
@@ -201,6 +238,7 @@ Public Sub Excess_BuildSheets()
     Application.DisplayAlerts = False
     Application.ScreenUpdating = False
 
+    SetFullEdition
     Set keep = NewDict()
     For Each nm In Array(SH_MENU, SH_DEF, SH_SQL, SH_LOG)
         keep(nm) = True
@@ -224,6 +262,21 @@ Public Sub Excess_BuildSheets()
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
 End Sub
+
+' 版を変えたあとにメニューと SQL シートを組み直す（Excess_ApplyEdition から呼ぶ）
+Public Sub RebuildForEdition(ByVal dbPath As String)
+    BuildMenuSheet GetSheet(SH_MENU)
+    SetDbPath dbPath
+    BuildSqlSheet GetSheet(SH_SQL)
+End Sub
+
+' 横に並べてボタンを置く。次のボタンの位置（offsetX）を返す
+Private Function PlaceButton(ByVal ws As Worksheet, ByVal caption As String, ByVal macroName As String, _
+                             ByVal anchor As Range, ByVal widthPt As Single, ByVal offsetX As Single, _
+                             Optional ByVal color As Long = CLR_BUTTON) As Single
+    AddButton ws, caption, macroName, anchor, widthPt, offsetX, color
+    PlaceButton = offsetX + widthPt + 6
+End Function
 
 Private Sub PrepareSheet(ByVal ws As Worksheet)
     ws.Cells.Clear
@@ -254,7 +307,8 @@ Private Sub SetName(ByVal nm As String, ByVal refersTo As String)
 End Sub
 
 Private Sub BuildMenuSheet(ByVal ws As Worksheet)
-    Dim steps As Variant, i As Long
+    Dim steps As Variant, i As Long, ed As Long, x As Single, subTitle As String
+    ed = Edition()
     PrepareSheet ws
     ws.Tab.Color = CLR_HEADER
     ws.Columns(1).ColumnWidth = 2
@@ -265,7 +319,13 @@ Private Sub BuildMenuSheet(ByVal ws As Worksheet)
     ws.Columns(6).ColumnWidth = 30
     ws.Columns(7).ColumnWidth = 3
     ws.Columns(8).ColumnWidth = 60
-    Title ws, "Excess", "Excel から Access データベース（.accdb）を作って育てるツール"
+    ws.Columns(9).ColumnWidth = 10
+    Select Case ed
+        Case ED_FULL: subTitle = "Excel から Access データベース（.accdb）を作って育てるツール"
+        Case ED_DB: subTitle = "既存の Access データベース（.accdb）のテーブルとデータを扱うツール（DB の作成・削除はできません）"
+        Case Else: subTitle = "Access データベースの既存テーブルにデータを入れる・見るためのツール"
+    End Select
+    Title ws, "Excess  " & EditionName(ed), subTitle
 
     ws.Range("B4").Value = "DB ファイル"
     ws.Range("B4").Font.Bold = True
@@ -282,9 +342,11 @@ Private Sub BuildMenuSheet(ByVal ws As Worksheet)
     ws.Range("C3").Font.Color = RGB(128, 128, 128)
 
     ws.Rows(5).RowHeight = 28
-    AddButton ws, "新規DB作成", "Excess_NewDatabase", ws.Range("C5"), 110, 0
-    AddButton ws, "既存DBを選択", "Excess_SelectDatabase", ws.Range("C5"), 110, 116
-    AddButton ws, "Accessで開く", "Excess_OpenInAccess", ws.Range("C5"), 110, 232, RGB(110, 110, 110)
+    x = 0
+    If ed = ED_FULL Then x = PlaceButton(ws, "新規DB作成", "Excess_NewDatabase", ws.Range("C5"), 100, x)
+    x = PlaceButton(ws, "既存DBを選択", "Excess_SelectDatabase", ws.Range("C5"), 100, x)
+    If ed <> ED_USER Then x = PlaceButton(ws, "Accessで開く", "Excess_OpenInAccess", ws.Range("C5"), 100, x, RGB(110, 110, 110))
+    If ed = ED_FULL Then x = PlaceButton(ws, "DBを削除", "Excess_DeleteDatabase", ws.Range("C5"), 90, x, CLR_BUTTON_DANGER)
 
     ws.Range("B7").Value = "対象テーブル"
     ws.Range("B7").Font.Bold = True
@@ -299,9 +361,9 @@ Private Sub BuildMenuSheet(ByVal ws As Worksheet)
     SetName NM_TARGET, "='" & SH_MENU & "'!$C$7"
 
     ws.Rows(8).RowHeight = 28
-    AddButton ws, "入力シートを作成", "Excess_CreateDataSheetForTarget", ws.Range("C8"), 110, 0
-    AddButton ws, "全テーブルの入力シート", "Excess_CreateAllDataSheets", ws.Range("C8"), 130, 116
-    AddButton ws, "テーブルを削除", "Excess_DropTargetTable", ws.Range("C8"), 100, 252, CLR_BUTTON_DANGER
+    x = PlaceButton(ws, "入力シートを作成", "Excess_CreateDataSheetForTarget", ws.Range("C8"), 110, 0)
+    x = PlaceButton(ws, "全テーブルの入力シート", "Excess_CreateAllDataSheets", ws.Range("C8"), 130, x)
+    If CanDropTables() Then x = PlaceButton(ws, "テーブルを削除", "Excess_DropTargetTable", ws.Range("C8"), 100, x, CLR_BUTTON_DANGER)
 
     ws.Range("B10").Value = "テーブル一覧"
     ws.Range("B10").Font.Bold = True
@@ -324,27 +386,93 @@ Private Sub BuildMenuSheet(ByVal ws As Worksheet)
     ws.Range("H4").Value = "使い方"
     ws.Range("H4").Font.Bold = True
     ws.Range("H4").Font.Size = 12
-    steps = Array( _
-        "1. ［新規DB作成］で .accdb を作る（既にあるなら［既存DBを選択］）", _
-        "2. 「テーブル定義」シートにテーブルと列を書いて［テーブルを作成］", _
-        "     ・サンプル（顧客・商品・注文）が入っているので、そのまま試せます", _
-        "     ・［DDLをプレビュー］で実行される SQL を先に見られます", _
-        "     ・既存の DB なら［DBから定義を読込］で今の定義を取り込めます", _
-        "3. 対象テーブルを選んで［入力シートを作成］→「D_テーブル名」シートができる", _
-        "4. 入力シートの 6 行目から下にデータを書いて［DBへ投入］", _
-        "     ・入力ミスは赤いセルで知らせ、DB には何も入れません", _
-        "     ・DB がエラーを返したら、その回の投入はすべて取り消します", _
-        "5. 「SQL」シートで SELECT などを実行して中身を確かめる", _
-        "", _
-        "実行した SQL や結果は「ログ」シートに残ります。")
+    Select Case ed
+        Case ED_FULL
+            steps = Array( _
+                "1. ［新規DB作成］で .accdb を作る（既にあるなら［既存DBを選択］）", _
+                "2. 「テーブル定義」シートにテーブルと列を書いて［テーブルを作成］", _
+                "     ・サンプル（顧客・商品・注文）が入っているので、そのまま試せます", _
+                "     ・［DDLをプレビュー］で実行される SQL を先に見られます", _
+                "     ・既存の DB なら［DBから定義を読込］で今の定義を取り込めます", _
+                "3. 対象テーブルを選んで［入力シートを作成］→「D_テーブル名」シートができる", _
+                "4. 入力シートの 6 行目から下にデータを書いて［DBへ投入］", _
+                "     ・入力ミスは赤いセルで知らせ、DB には何も入れません", _
+                "     ・DB がエラーを返したら、その回の投入はすべて取り消します", _
+                "5. 「SQL」シートで SELECT などを実行して中身を確かめる", _
+                "", _
+                "実行した SQL や結果は「ログ」シートに残ります。")
+        Case ED_DB
+            steps = Array( _
+                "1. ［既存DBを選択］で使う .accdb を選ぶ", _
+                "2. 「テーブル定義」シートで［DBから定義を読込］すると今の定義が見られます", _
+                "     ・テーブルを足すときは定義を書いて［テーブルを作成］", _
+                "     ・［DDLをプレビュー］で実行される SQL を先に見られます", _
+                "3. 対象テーブルを選んで［入力シートを作成］→「D_テーブル名」シートができる", _
+                "4. 入力シートの 6 行目から下にデータを書いて［DBへ投入］", _
+                "     ・入力ミスは赤いセルで知らせ、DB には何も入れません", _
+                "     ・DB がエラーを返したら、その回の投入はすべて取り消します", _
+                "5. 「SQL」シートで SELECT などを実行して中身を確かめる", _
+                "", _
+                "この版では DB ファイルの作成・削除はできません。", _
+                "実行した SQL や結果は「ログ」シートに残ります。")
+        Case Else
+            steps = Array( _
+                "1. DB ファイルが違うときは［既存DBを選択］で選び直す", _
+                "2. 対象テーブルを選んで［入力シートを作成］→「D_テーブル名」シートができる", _
+                "3. 入力シートの 6 行目から下にデータを書いて［DBへ投入］", _
+                "     ・入力ミスは赤いセルで知らせ、DB には何も入れません", _
+                "     ・DB がエラーを返したら、その回の投入はすべて取り消します", _
+                "4. ［DBから読込］で今のデータを入力シートに出せます", _
+                "5. 「SQL」シートでは SELECT だけ実行できます", _
+                IIf(CanCreateTables(), "6. テーブルを足すときは「テーブル定義」シートで［テーブルを作成］", ""), _
+                "", _
+                "この版の設定:  テーブル作成 " & IIf(CanCreateTables(), OPT_ON, OPT_OFF) & _
+                    "  ／  テーブル削除 " & IIf(CanDropTables(), OPT_ON, OPT_OFF), _
+                "実行した内容は「ログ」シートに残ります。")
+    End Select
     For i = 0 To UBound(steps)
         ws.Cells(5 + i, 8).Value = steps(i)
         ws.Cells(5 + i, 8).Font.Color = RGB(64, 64, 64)
     Next
 
     ws.Rows(18).RowHeight = 26
-    AddButton ws, "テーブル定義へ", "Excess_GoDef", ws.Range("H18"), 110, 0, RGB(110, 110, 110)
-    AddButton ws, "SQLへ", "Excess_GoSql", ws.Range("H18"), 80, 116, RGB(110, 110, 110)
+    x = 0
+    If Not GetSheet(SH_DEF) Is Nothing Then x = PlaceButton(ws, "テーブル定義へ", "Excess_GoDef", ws.Range("H18"), 110, x, RGB(110, 110, 110))
+    x = PlaceButton(ws, "SQLへ", "Excess_GoSql", ws.Range("H18"), 80, x, RGB(110, 110, 110))
+
+    If ed = ED_FULL Then BuildToolSection ws
+End Sub
+
+' ツール1 だけ：ツール2・3 を作る欄
+Private Sub BuildToolSection(ByVal ws As Worksheet)
+    Dim r As Long
+    ws.Range("H20").Value = "ツール2・ツール3 を作る"
+    ws.Range("H20").Font.Bold = True
+    ws.Range("H20").Font.Size = 12
+    ws.Range("H21").Value = "ツール2（既存DB版）: DB の作成・削除ができない版。テーブルの作成・削除、データ、SQL は使える"
+    ws.Range("H22").Value = "ツール3（配布版）: 既存テーブルのデータ入力・読込と SELECT だけの版。作成・削除は下で選ぶ"
+    ws.Range("H21:H22").Font.Color = RGB(64, 64, 64)
+    ws.Range("H23").Value = "ツール3 のテーブル作成"
+    ws.Range("H24").Value = "ツール3 のテーブル削除"
+    ws.Range("H23:H24").HorizontalAlignment = xlRight
+    For r = 23 To 24
+        With ws.Cells(r, 9)
+            .Value = OPT_OFF
+            .Interior.Color = CLR_INPUT
+            .Borders.LineStyle = xlContinuous
+            .Borders.Color = RGB(200, 200, 200)
+            .HorizontalAlignment = xlCenter
+            .Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:=OPT_ON & "," & OPT_OFF
+        End With
+    Next
+    SetName NM_OPT_CREATE, "='" & SH_MENU & "'!$I$23"
+    SetName NM_OPT_DROP, "='" & SH_MENU & "'!$I$24"
+    ws.Range("H25").Value = "今の DB ファイルを引き継ぎます。入力シートは形だけ残し、入力データとログは消します。"
+    ws.Range("H25").Font.Size = 8
+    ws.Range("H25").Font.Color = RGB(128, 128, 128)
+    ws.Rows(26).RowHeight = 28
+    AddButton ws, "ツール2を作成", "Excess_MakeTool2", ws.Range("H26"), 110, 0
+    AddButton ws, "ツール3を作成", "Excess_MakeTool3", ws.Range("H26"), 110, 116
 End Sub
 
 Private Sub BuildDefSheet(ByVal ws As Worksheet)
@@ -427,7 +555,11 @@ Private Sub BuildSqlSheet(ByVal ws As Worksheet)
     PrepareSheet ws
     ActiveWindow.DisplayGridlines = True
     ws.Tab.Color = RGB(165, 105, 189)
-    Title ws, "SQL", "B4 に SQL を 1 文書いて［実行］。SELECT は下に結果が出ます。INSERT / UPDATE / DELETE / CREATE なども実行できます。"
+    If CanRunAnySql() Then
+        Title ws, "SQL", "B4 に SQL を 1 文書いて［実行］。SELECT は下に結果が出ます。INSERT / UPDATE / DELETE / CREATE なども実行できます。"
+    Else
+        Title ws, "SQL", "B4 に SELECT 文を 1 つ書いて［実行］。下に結果が出ます（この版では SELECT だけ実行できます）。"
+    End If
     ws.Columns(1).ColumnWidth = 14
     ws.Rows(3).RowHeight = 28
     AddButton ws, "実行", "Excess_RunSql", ws.Range("B3"), 90, 0
