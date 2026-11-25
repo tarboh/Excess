@@ -21,7 +21,8 @@ Public Sub Excess_NewDatabase()
     CreateDatabaseAt CStr(p)
     Exit Sub
 EH:
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    Dim ehMsg As String: ehMsg = Err.Description
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
 ' DB ファイルを作って、メニューの DB パスに入れる（テストからも呼ぶ）
@@ -68,7 +69,8 @@ Public Sub Excess_DeleteDatabase()
     Notify "DB ファイルを削除しました。" & vbCrLf & p & vbCrLf & vbCrLf & "（入力シートは残してあります）"
     Exit Sub
 EH:
-    Notify "DB ファイルを削除できませんでした。" & vbCrLf & Err.Description, vbCritical
+    Dim ehMsg As String: ehMsg = Err.Description
+    Notify "DB ファイルを削除できませんでした。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
 Public Sub Excess_OpenInAccess()
@@ -89,15 +91,16 @@ Public Sub Excess_RefreshTableList()
     EndBusy
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     EndBusy
     CloseConn cn
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
 Private Sub ClearTableList()
     Dim ws As Worksheet
     Set ws = GetSheet(SH_MENU)
-    With ws.Range(ws.Cells(MENU_LIST_FIRST, 2), ws.Cells(ws.Rows.Count, 5))
+    With ws.Range(ws.Cells(MENU_LIST_FIRST, 2), ws.Cells(ws.Rows.Count, 6))
         .ClearContents
         .Borders.LineStyle = xlNone
     End With
@@ -105,7 +108,7 @@ Private Sub ClearTableList()
 End Sub
 
 Public Sub RefreshTableListCore(ByVal cn As Object)
-    Dim ws As Worksheet, t As Variant, r As Long, infos As Collection
+    Dim ws As Worksheet, t As Variant, r As Long, infos As Collection, info As Variant, cols As New Collection
     Set ws = GetSheet(SH_MENU)
     ClearTableList
     r = MENU_LIST_FIRST
@@ -115,11 +118,17 @@ Public Sub RefreshTableListCore(ByVal cn As Object)
         ws.Cells(r, 3).Value = infos.Count
         ws.Cells(r, 4).Value = CountRows(cn, CStr(t))
         If GetSheet(DataSheetName(CStr(t))) Is Nothing Then ws.Cells(r, 5).Value = "" Else ws.Cells(r, 5).Value = DataSheetName(CStr(t))
+        If GetSheet(LayoutSheetName(CStr(t))) Is Nothing Then ws.Cells(r, 6).Value = "" Else ws.Cells(r, 6).Value = LayoutSheetName(CStr(t))
+        cols.Add t & ".*"
+        For Each info In infos
+            cols.Add t & "." & info("name")
+        Next
         r = r + 1
     Next
+    UpdateColumnList cols
     If r > MENU_LIST_FIRST Then
-        ws.Range(ws.Cells(MENU_LIST_FIRST, 2), ws.Cells(r - 1, 5)).Borders.LineStyle = xlContinuous
-        ws.Range(ws.Cells(MENU_LIST_FIRST, 2), ws.Cells(r - 1, 5)).Borders.Color = RGB(200, 200, 200)
+        ws.Range(ws.Cells(MENU_LIST_FIRST, 2), ws.Cells(r - 1, 6)).Borders.LineStyle = xlContinuous
+        ws.Range(ws.Cells(MENU_LIST_FIRST, 2), ws.Cells(r - 1, 6)).Borders.Color = RGB(200, 200, 200)
         ThisWorkbook.Names(NM_TABLELIST).RefersTo = "='" & SH_MENU & "'!$B$" & MENU_LIST_FIRST & ":$B$" & (r - 1)
     Else
         ThisWorkbook.Names(NM_TABLELIST).RefersTo = "='" & SH_MENU & "'!$B$" & MENU_LIST_FIRST
@@ -154,9 +163,41 @@ Public Sub Excess_CreateDataSheetForTarget()
     GetSheet(DataSheetName(t)).Activate
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     EndBusy
     CloseConn cn
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
+End Sub
+
+' 対象テーブルの画面レイアウト（L_ シート）を作る
+Public Sub Excess_CreateLayoutForTarget()
+    Dim cn As Object, t As String
+    On Error GoTo EH
+    If Not RequireDb() Then Exit Sub
+    t = TargetTable()
+    If Len(t) = 0 Then Exit Sub
+    BeginBusy
+    Set cn = OpenConn()
+    CreateLayoutSheet cn, t, False
+    RefreshTableListCore cn
+    CloseConn cn
+    EndBusy
+    GetSheet(LayoutSheetName(t)).Activate
+    Exit Sub
+EH:
+    Dim ehMsg As String: ehMsg = Err.Description
+    EndBusy
+    CloseConn cn
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
+End Sub
+
+' 対象テーブルの画面を開く（レイアウトがなければ既定の配置で作る）
+Public Sub Excess_OpenFormForTarget()
+    Dim t As String
+    If Not RequireDb() Then Exit Sub
+    t = TargetTable()
+    If Len(t) = 0 Then Exit Sub
+    OpenRecordForm t, Empty, Nothing, True
 End Sub
 
 Public Sub Excess_CreateAllDataSheets()
@@ -178,9 +219,10 @@ Public Sub Excess_CreateAllDataSheets()
     Notify n & " 枚の入力シートを作りました（すでにあるシートはそのままです）。"
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     EndBusy
     CloseConn cn
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
 Public Sub Excess_DropTargetTable()
@@ -209,9 +251,10 @@ Public Sub Excess_DropTargetTable()
     Notify msg
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     EndBusy
     CloseConn cn
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
 Public Sub Excess_GoDef()
@@ -240,7 +283,7 @@ Public Sub Excess_BuildSheets()
 
     SetFullEdition
     Set keep = NewDict()
-    For Each nm In Array(SH_MENU, SH_DEF, SH_SQL, SH_LOG)
+    For Each nm In Array(SH_MENU, SH_DEF, SH_QDEF, SH_SQL, SH_LOG, SH_LIST)
         keep(nm) = True
         EnsureSheet CStr(nm)
     Next
@@ -249,12 +292,18 @@ Public Sub Excess_BuildSheets()
     Next
     GetSheet(SH_MENU).Move Before:=ThisWorkbook.Worksheets(1)
     GetSheet(SH_DEF).Move After:=GetSheet(SH_MENU)
-    GetSheet(SH_SQL).Move After:=GetSheet(SH_DEF)
+    GetSheet(SH_QDEF).Move After:=GetSheet(SH_DEF)
+    GetSheet(SH_SQL).Move After:=GetSheet(SH_QDEF)
     GetSheet(SH_LOG).Move After:=GetSheet(SH_SQL)
+    GetSheet(SH_LIST).Move After:=GetSheet(SH_LOG)
+    GetSheet(SH_LIST).Cells.Clear
+    UpdateColumnList New Collection
+    GetSheet(SH_LIST).Visible = xlSheetVeryHidden
 
     BuildLogSheet GetSheet(SH_LOG)
     BuildMenuSheet GetSheet(SH_MENU)
     BuildDefSheet GetSheet(SH_DEF)
+    BuildQueryDefSheet GetSheet(SH_QDEF)
     BuildSqlSheet GetSheet(SH_SQL)
 
     GetSheet(SH_MENU).Activate
@@ -316,7 +365,7 @@ Private Sub BuildMenuSheet(ByVal ws As Worksheet)
     ws.Columns(3).ColumnWidth = 12
     ws.Columns(4).ColumnWidth = 12
     ws.Columns(5).ColumnWidth = 24
-    ws.Columns(6).ColumnWidth = 30
+    ws.Columns(6).ColumnWidth = 36
     ws.Columns(7).ColumnWidth = 3
     ws.Columns(8).ColumnWidth = 60
     ws.Columns(9).ColumnWidth = 10
@@ -361,9 +410,11 @@ Private Sub BuildMenuSheet(ByVal ws As Worksheet)
     SetName NM_TARGET, "='" & SH_MENU & "'!$C$7"
 
     ws.Rows(8).RowHeight = 28
-    x = PlaceButton(ws, "入力シートを作成", "Excess_CreateDataSheetForTarget", ws.Range("C8"), 110, 0)
-    x = PlaceButton(ws, "全テーブルの入力シート", "Excess_CreateAllDataSheets", ws.Range("C8"), 130, x)
-    If CanDropTables() Then x = PlaceButton(ws, "テーブルを削除", "Excess_DropTargetTable", ws.Range("C8"), 100, x, CLR_BUTTON_DANGER)
+    x = PlaceButton(ws, "入力シートを作成", "Excess_CreateDataSheetForTarget", ws.Range("C8"), 100, 0)
+    x = PlaceButton(ws, "全テーブルの入力シート", "Excess_CreateAllDataSheets", ws.Range("C8"), 124, x)
+    x = PlaceButton(ws, "画面を作成", "Excess_CreateLayoutForTarget", ws.Range("C8"), 80, x, RGB(191, 143, 0))
+    x = PlaceButton(ws, "画面を開く", "Excess_OpenFormForTarget", ws.Range("C8"), 80, x, RGB(191, 143, 0))
+    If CanDropTables() Then x = PlaceButton(ws, "テーブルを削除", "Excess_DropTargetTable", ws.Range("C8"), 90, x, CLR_BUTTON_DANGER)
 
     ws.Range("B10").Value = "テーブル一覧"
     ws.Range("B10").Font.Bold = True
@@ -376,7 +427,8 @@ Private Sub BuildMenuSheet(ByVal ws As Worksheet)
     ws.Range("C12").Value = "列数"
     ws.Range("D12").Value = "件数"
     ws.Range("E12").Value = "入力シート"
-    With ws.Range("B12:E12")
+    ws.Range("F12").Value = "画面レイアウト"
+    With ws.Range("B12:F12")
         .Interior.Color = CLR_HEADER
         .Font.Color = CLR_HEADER_FONT
         .Font.Bold = True
@@ -390,39 +442,39 @@ Private Sub BuildMenuSheet(ByVal ws As Worksheet)
         Case ED_FULL
             steps = Array( _
                 "1. ［新規DB作成］で .accdb を作る（既にあるなら［既存DBを選択］）", _
-                "2. 「テーブル定義」シートにテーブルと列を書いて［テーブルを作成］", _
-                "     ・サンプル（顧客・商品・注文）が入っているので、そのまま試せます", _
-                "     ・［DDLをプレビュー］で実行される SQL を先に見られます", _
-                "     ・既存の DB なら［DBから定義を読込］で今の定義を取り込めます", _
-                "3. 対象テーブルを選んで［入力シートを作成］→「D_テーブル名」シートができる", _
-                "4. 入力シートの 6 行目から下にデータを書いて［DBへ投入］", _
-                "     ・入力ミスは赤いセルで知らせ、DB には何も入れません", _
-                "     ・DB がエラーを返したら、その回の投入はすべて取り消します", _
-                "5. 「SQL」シートで SELECT などを実行して中身を確かめる", _
+                "2. 「テーブル定義」でテーブルと列を書いて［テーブルを作成］（参照先＝リレーション）", _
+                "3. 対象テーブルを選んで［入力シートを作成］し、データを書いて［DBへ投入］", _
+                "     ・入力ミスや DB エラーのときは、その回の投入をすべて取り消します", _
+                "4. 「クエリ定義」で テーブル.列 を並べて［クエリを実行］→「Q_」シートに結果", _
+                "     ・テーブルの結合は、リレーションをたどって自動で組み立てます", _
+                "5. 対象テーブルを選んで［画面を作成］→「L_」シートの図形が画面の配置", _
+                "     ・図形を動かして［画面を開く］。1 件ずつ表示・編集・追加・削除できます", _
+                "     ・クエリ結果の行をダブルクリックしても、その行の画面が開きます", _
+                "6. 「SQL」シートで好きな SQL を実行できます", _
                 "", _
-                "実行した SQL や結果は「ログ」シートに残ります。")
+                "まず試すなら下の［案件管理サンプルを作る］。実行内容は「ログ」シートに残ります。")
         Case ED_DB
             steps = Array( _
-                "1. ［既存DBを選択］で使う .accdb を選ぶ", _
-                "2. 「テーブル定義」シートで［DBから定義を読込］すると今の定義が見られます", _
-                "     ・テーブルを足すときは定義を書いて［テーブルを作成］", _
-                "     ・［DDLをプレビュー］で実行される SQL を先に見られます", _
-                "3. 対象テーブルを選んで［入力シートを作成］→「D_テーブル名」シートができる", _
-                "4. 入力シートの 6 行目から下にデータを書いて［DBへ投入］", _
-                "     ・入力ミスは赤いセルで知らせ、DB には何も入れません", _
-                "     ・DB がエラーを返したら、その回の投入はすべて取り消します", _
-                "5. 「SQL」シートで SELECT などを実行して中身を確かめる", _
+                "1. ［既存DBを選択］で使う .accdb を選ぶ（この版では DB の作成・削除はできません）", _
+                "2. 「テーブル定義」の［DBから定義を読込］で今の定義を見る。足すときは［テーブルを作成］", _
+                "3. 対象テーブルを選んで［入力シートを作成］し、データを書いて［DBへ投入］", _
+                "     ・入力ミスや DB エラーのときは、その回の投入をすべて取り消します", _
+                "4. 「クエリ定義」で テーブル.列 を並べて［クエリを実行］→「Q_」シートに結果", _
+                "     ・テーブルの結合は、リレーションをたどって自動で組み立てます", _
+                "5. 対象テーブルを選んで［画面を作成］→「L_」シートの図形が画面の配置", _
+                "     ・図形を動かして［画面を開く］。1 件ずつ表示・編集・追加・削除できます", _
+                "     ・クエリ結果の行をダブルクリックしても、その行の画面が開きます", _
+                "6. 「SQL」シートで好きな SQL を実行できます", _
                 "", _
-                "この版では DB ファイルの作成・削除はできません。", _
                 "実行した SQL や結果は「ログ」シートに残ります。")
         Case Else
             steps = Array( _
                 "1. DB ファイルが違うときは［既存DBを選択］で選び直す", _
-                "2. 対象テーブルを選んで［入力シートを作成］→「D_テーブル名」シートができる", _
-                "3. 入力シートの 6 行目から下にデータを書いて［DBへ投入］", _
-                "     ・入力ミスは赤いセルで知らせ、DB には何も入れません", _
-                "     ・DB がエラーを返したら、その回の投入はすべて取り消します", _
-                "4. ［DBから読込］で今のデータを入力シートに出せます", _
+                "2. 対象テーブルを選んで［画面を開く］→ 1 件ずつ表示・編集・追加・削除", _
+                "     ・クエリ結果の行をダブルクリックしても、その行の画面が開きます", _
+                "3. まとめて入れるときは［入力シートを作成］し、データを書いて［DBへ投入］", _
+                "     ・入力ミスや DB エラーのときは、その回の投入をすべて取り消します", _
+                "4. 「クエリ定義」の［クエリを実行］で一覧を見る（結果は「Q_」シート）", _
                 "5. 「SQL」シートでは SELECT だけ実行できます", _
                 IIf(CanCreateTables(), "6. テーブルを足すときは「テーブル定義」シートで［テーブルを作成］", ""), _
                 "", _
@@ -437,8 +489,10 @@ Private Sub BuildMenuSheet(ByVal ws As Worksheet)
 
     ws.Rows(18).RowHeight = 26
     x = 0
-    If Not GetSheet(SH_DEF) Is Nothing Then x = PlaceButton(ws, "テーブル定義へ", "Excess_GoDef", ws.Range("H18"), 110, x, RGB(110, 110, 110))
-    x = PlaceButton(ws, "SQLへ", "Excess_GoSql", ws.Range("H18"), 80, x, RGB(110, 110, 110))
+    If Not GetSheet(SH_DEF) Is Nothing Then x = PlaceButton(ws, "テーブル定義へ", "Excess_GoDef", ws.Range("H18"), 100, x, RGB(110, 110, 110))
+    x = PlaceButton(ws, "クエリ定義へ", "Excess_GoQueryDef", ws.Range("H18"), 100, x, RGB(110, 110, 110))
+    x = PlaceButton(ws, "SQLへ", "Excess_GoSql", ws.Range("H18"), 70, x, RGB(110, 110, 110))
+    If ed = ED_FULL Then x = PlaceButton(ws, "案件管理サンプルを作る", "Excess_BuildSample", ws.Range("H18"), 150, x, RGB(237, 125, 49))
 
     If ed = ED_FULL Then BuildToolSection ws
 End Sub
@@ -549,6 +603,80 @@ Private Sub BuildDefSheet(ByVal ws As Worksheet)
     ws.Range("A" & DEF_FIRST_ROW).Select
     ActiveWindow.FreezePanes = False
     ActiveWindow.FreezePanes = True
+End Sub
+
+Private Sub BuildQueryDefSheet(ByVal ws As Worksheet)
+    Dim heads As Variant, widths As Variant, i As Long
+    PrepareSheet ws
+    ActiveWindow.DisplayGridlines = True
+    ws.Tab.Color = RGB(91, 155, 213)
+    Title ws, "クエリ定義", "1 行に 1 列。「テーブル.列」を並べると、リレーションをたどってテーブルを自動で結合します。クエリ名が空の行は、上のクエリの続きです。"
+    heads = Array("クエリ名", "列（テーブル.列 か 式）", "表示名", "集計", "並べ替え", "並べ順", "条件", "非表示", "メモ")
+    widths = Array(16, 28, 14, 10, 9, 7, 24, 7, 30)
+    For i = 0 To UBound(heads)
+        ws.Cells(QDEF_HEAD_ROW, i + 1).Value = heads(i)
+        ws.Columns(i + 1).ColumnWidth = widths(i)
+    Next
+    ws.Rows(3).RowHeight = 28
+    AddButton ws, "クエリを実行", "Excess_RunQuery", ws.Range("A3"), 100, 0
+    AddButton ws, "SQLを見る", "Excess_PreviewQuerySql", ws.Range("A3"), 90, 106
+    AddButton ws, "DBに保存", "Excess_SaveQueriesToDb", ws.Range("A3"), 90, 202
+    AddButton ws, "定義をクリア", "Excess_ClearQueryDefs", ws.Range("A3"), 90, 298, CLR_BUTTON_DANGER
+    AddButton ws, "メニューへ", "Excess_GoMenu", ws.Range("A3"), 80, 394, RGB(110, 110, 110)
+    ws.Range("A4").Value = "［クエリを実行］はカーソルのある行のクエリ。列は プルダウンの候補か「テーブル.*」（全列）。条件の例: 対応中 ／ <> '完了' ／ >= 100 ／ Like '*株式会社*' ／ Between #2026/01/01# And #2026/03/31#"
+    ws.Range("A4").Font.Size = 8
+    ws.Range("A4").Font.Color = RGB(128, 128, 128)
+    With ws.Range(ws.Cells(QDEF_HEAD_ROW, 1), ws.Cells(QDEF_HEAD_ROW, QC_LAST))
+        .Interior.Color = CLR_HEADER
+        .Font.Color = CLR_HEADER_FONT
+        .Font.Bold = True
+        .WrapText = True
+    End With
+    ws.Rows(QDEF_HEAD_ROW).RowHeight = 30
+    With ws.Range(ws.Cells(QDEF_FIRST_ROW, QC_COL), ws.Cells(2000, QC_COL)).Validation
+        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertInformation, Formula1:="=" & NM_COLLIST
+        .ShowError = False
+    End With
+    ws.Range(ws.Cells(QDEF_FIRST_ROW, QC_AGG), ws.Cells(2000, QC_AGG)).Validation.Add _
+        Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:=AGG_LIST
+    ws.Range(ws.Cells(QDEF_FIRST_ROW, QC_SORT), ws.Cells(2000, QC_SORT)).Validation.Add _
+        Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:=SORT_ASC & "," & SORT_DESC
+    With ws.Range(ws.Cells(QDEF_FIRST_ROW, QC_HIDE), ws.Cells(2000, QC_HIDE))
+        .Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertWarning, Formula1:="○"
+        .HorizontalAlignment = xlCenter
+    End With
+    ws.Range(ws.Cells(QDEF_FIRST_ROW, QC_COND), ws.Cells(2000, QC_COND)).NumberFormat = "@"
+    ws.Range(ws.Cells(QDEF_FIRST_ROW, QC_NAME), ws.Cells(2000, QC_NAME)).Font.Bold = True
+
+    WriteQueryDefRows ws, Array( _
+        Array("注文一覧", "注文.注文ID", "", "", "降順", "", "", "", "新しい注文から"), _
+        Array("", "注文.注文日時", "", "", "", "", "", "", ""), _
+        Array("", "顧客.顧客名", "", "", "", "", "", "", "注文から顧客へ自動で結合"), _
+        Array("", "商品.商品名", "", "", "", "", "", "", ""), _
+        Array("", "注文.数量", "", "", "", "", "", "", ""), _
+        Array("", "商品.単価", "", "", "", "", "", "", ""), _
+        Array("", "[商品].[単価]*[注文].[数量]", "金額", "", "", "", "", "", "式も書けます（表示名が必要）"), _
+        Array("顧客別の数量", "顧客.顧客名", "", "グループ化", "昇順", "", "", "", ""), _
+        Array("", "注文.注文ID", "注文数", "件数", "", "", "", "", ""), _
+        Array("", "注文.数量", "", "合計", "", "", "", "", ""))
+    ws.Range("A" & QDEF_FIRST_ROW).Select
+    ActiveWindow.FreezePanes = False
+    ActiveWindow.FreezePanes = True
+End Sub
+
+' クエリ定義シートに行を書く（クエリ名のある行の上に区切り線）
+Public Sub WriteQueryDefRows(ByVal ws As Worksheet, ByVal rows As Variant)
+    Dim r As Long, i As Long, base As Long
+    base = QDefLastRow(ws) + 1
+    If base < QDEF_FIRST_ROW Then base = QDEF_FIRST_ROW
+    For r = 0 To UBound(rows)
+        For i = 0 To QC_LAST - 1
+            If Len(CStr(rows(r)(i))) > 0 Then ws.Cells(base + r, i + 1).Value = rows(r)(i)
+        Next
+        If Len(CStr(rows(r)(0))) > 0 Then
+            ws.Range(ws.Cells(base + r, 1), ws.Cells(base + r, QC_LAST)).Borders(8).Weight = xlThin
+        End If
+    Next
 End Sub
 
 Private Sub BuildSqlSheet(ByVal ws As Worksheet)

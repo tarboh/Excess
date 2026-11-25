@@ -38,13 +38,14 @@ Public Sub Excess_CreateTables()
     EndBusy
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     EndBusy
     CloseConn cn
-    WriteLog "エラー", Err.Description
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    WriteLog "エラー", ehMsg
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
-Private Sub CreateTablesCore(ByVal cn As Object)
+Public Sub CreateTablesCore(ByVal cn As Object)
     Dim ws As Worksheet, defs As Object, errs As New Collection
     Dim existing As New Collection, t As Variant, ans As VbMsgBoxResult
     Dim toCreate As New Collection, created As New Collection, skipped As New Collection
@@ -196,8 +197,9 @@ Public Sub Excess_PreviewDdl()
     Application.ScreenUpdating = True
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     Application.ScreenUpdating = True
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
 '==============================================================================
@@ -218,10 +220,11 @@ Public Sub Excess_LoadDefinitions()
     EndBusy
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     EndBusy
     CloseConn cn
-    WriteLog "エラー", Err.Description
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    WriteLog "エラー", ehMsg
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
 Private Sub LoadDefinitionsCore(ByVal cn As Object)

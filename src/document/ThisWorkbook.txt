@@ -1,0 +1,4 @@
+' Excess: double-click a row of a list sheet to open its record form.
+Private Sub Workbook_SheetBeforeDoubleClick(ByVal Sh As Object, ByVal Target As Range, Cancel As Boolean)
+    If Excess_OnDoubleClick(Sh, Target) Then Cancel = True
+End Sub

@@ -152,8 +152,9 @@ Private Sub MakeToolUI(ByVal ed As Long)
     MakeToolAt CStr(p), ed, OptionOn(NM_OPT_CREATE), OptionOn(NM_OPT_DROP)
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     EndBusy
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
 Private Function OptionOn(ByVal nm As String) As Boolean
@@ -264,6 +265,15 @@ Public Sub Excess_ApplyEdition(ByVal ed As Long, ByVal allowCreate As Boolean, _
                 .Interior.Pattern = xlNone
             End With
             ws.Range("B3").Value = "追加"
+        End If
+    Next
+
+    ' クエリの結果は消す（定義と SQL は残す）
+    For Each ws In ThisWorkbook.Worksheets
+        If IsQuerySheet(ws) Then
+            If ws.AutoFilterMode Then ws.AutoFilterMode = False
+            ws.Range(ws.Cells(QR_FIRST_ROW, 1), ws.Cells(ws.Rows.Count, ws.Columns.Count)).Clear
+            ws.Range("A2").Value = "［再実行］で最新の結果を出します"
         End If
     Next
 

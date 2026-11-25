@@ -41,10 +41,13 @@ Public Const DBCOLUMNFLAGS_ISLONG As Long = &H80
 '--- シート名 -----------------------------------------------------------------
 Public Const SH_MENU As String = "メニュー"
 Public Const SH_DEF As String = "テーブル定義"
+Public Const SH_QDEF As String = "クエリ定義"
 Public Const SH_SQL As String = "SQL"
 Public Const SH_LOG As String = "ログ"
 Public Const SH_DDL As String = "DDLプレビュー"
 Public Const DATA_PREFIX As String = "D_"
+Public Const QUERY_PREFIX As String = "Q_"
+Public Const SH_LIST As String = "_リスト"
 
 '--- 名前付き範囲 -------------------------------------------------------------
 Public Const NM_DBPATH As String = "Excess_DbPath"
@@ -254,6 +257,7 @@ Public Sub BeginBusy()
 End Sub
 
 Public Sub EndBusy()
+    Application.EnableEvents = True
     Application.ScreenUpdating = True
     Application.Cursor = xlDefault
     Application.StatusBar = False

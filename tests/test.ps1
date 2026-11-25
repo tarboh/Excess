@@ -291,6 +291,184 @@ try {
     $null = Run 'Excess_DeleteDatabase'
     Check 'DB ファイルが消える' (-not (Test-Path $db2) -and $menu.Range('C4').Text -eq '') (Msg)
 
+    # ---- クエリ・画面 ----------------------------------------------------------
+    function RunW($w, $macro, $a) {
+        $n = "'$($w.Name)'!$macro"
+        if ($null -eq $a) { return $xl.Run($n) }
+        $a = @($a)
+        switch ($a.Count) {
+            1 { return $xl.Run($n, $a[0]) }
+            2 { return $xl.Run($n, $a[0], $a[1]) }
+            3 { return $xl.Run($n, $a[0], $a[1], $a[2]) }
+            4 { return $xl.Run($n, $a[0], $a[1], $a[2], $a[3]) }
+        }
+    }
+    function F($m, $a) { RunW $wb $m $a }
+    function AddQRows($ws, $rows) {
+        $r = [Math]::Max($ws.Cells.Item($ws.Rows.Count, 2).End(-4162).Row, $ws.Cells.Item($ws.Rows.Count, 1).End(-4162).Row) + 1
+        foreach ($row in $rows) {
+            for ($c = 0; $c -lt $row.Count; $c++) { if ($null -ne $row[$c]) { $ws.Cells.Item($r, $c + 1).Formula = [string]$row[$c] } }
+            $r++
+        }
+    }
+    function FindShape($ws, $text) {
+        foreach ($s in $ws.Shapes) { try { if ($s.TextFrame2.TextRange.Text -eq $text) { return $s } } catch {} }
+        return $null
+    }
+
+    Write-Host "[20] クエリ（リレーションから自動で結合）"
+    $null = Run1 'SetDbPath' $db
+    $null = Run 'Excess_RefreshTableList'
+    $qd = Sh 'クエリ定義'
+    $qd.Activate(); $null = $qd.Range('B7').Select()
+    $null = Run 'Excess_RunQuery'
+    Check '注文一覧を実行' ((Msg) -eq '注文一覧: 2 件') (Msg)
+    $q1 = Sh 'Q_注文一覧'
+    Check '見出し' ($q1.Range('A5').Text -eq '注文ID' -and $q1.Range('C5').Text -eq '顧客名' -and $q1.Range('G5').Text -eq '金額') "$($q1.Range('A5').Text),$($q1.Range('C5').Text),$($q1.Range('G5').Text)"
+    Check '降順・式' ($q1.Range('A6').Value2 -eq 2 -and [double]$q1.Range('G6').Value2 -eq 563.5) "$($q1.Range('A6').Value2) $($q1.Range('G6').Value2)"
+    Check '列の元を覚える' ($q1.Range('C4').Text -eq '顧客.顧客名') $q1.Range('C4').Text
+    $null = Run1 'RunQueryNamed' '顧客別の数量'
+    $q2 = Sh 'Q_顧客別の数量'
+    $sumCnt = [double]$q2.Range('B6').Value2 + [double]$q2.Range('B7').Value2
+    $sumQty = [double]$q2.Range('C6').Value2 + [double]$q2.Range('C7').Value2
+    Check '集計' ((Msg) -eq '顧客別の数量: 2 件' -and $q2.Range('C5').Text -eq '数量の合計' -and $sumCnt -eq 2 -and $sumQty -eq 10) "$(Msg) $($q2.Range('C5').Text) $sumCnt $sumQty"
+    AddQRows $qd @( @('テスト条件', '注文.注文ID'), @($null, '顧客.顧客名', $null, $null, $null, $null, '山田*'), @($null, '商品.商品名', $null, $null, $null, $null, "<> 'みかん'") )
+    $null = Run1 'RunQueryNamed' 'テスト条件'
+    Check '条件（Like・<>）' ((Msg) -eq 'テスト条件: 1 件') (Msg)
+    $qd.Activate(); $null = $qd.Range('B7').Select()
+    $null = Run 'Excess_PreviewQuerySql'
+    Check 'SQL を見る' ((Sh 'SQL').Range('B4').Text -like '*LEFT JOIN*') (Sh 'SQL').Range('B4').Text
+    $qd.Activate()
+    AddQRows $qd @(,@('エラー', 'ないテーブル.x'))
+    $null = Run1 'RunQueryNamed' 'エラー'
+    Check '定義のミスを見つける' ((Msg) -like '*ないテーブル*') (Msg)
+    $er = $qd.Cells.Item($qd.Rows.Count, 1).End(-4162).Row
+    $null = $qd.Rows.Item($er).Delete()
+    $null = Run 'Excess_SaveQueriesToDb'
+    Check 'DB に保存' ((Msg) -like '*保存したクエリ: 3 個*' -and (Query "SELECT COUNT(*) FROM [注文一覧]") -eq 2) (Msg)
+    $null = Run 'Excess_RefreshTableList'
+    Check '保存したクエリはテーブル一覧に出ない' ($menu.Range('C10').Text -like '4 テーブル*') $menu.Range('C10').Text   # 顧客・商品・注文・T3表
+
+    Write-Host "[21] 画面（図形のレイアウトからユーザーフォーム）"
+    $null = F 'FormTest_Open' @('顧客', '1')
+    Check 'レイアウトシートが自動でできる' (HasSheet $wb 'L_顧客')
+    Check '1 件表示' ((F 'FormTest_Depth') -eq 1 -and (F 'FormTest_Get' '顧客名') -eq '山田太郎') (F 'FormTest_Get' '顧客名')
+    Check '子の一覧' ((F 'FormTest_ListCount' '注文') -eq 2 -and (F 'FormTest_ListText' @('注文', 1, 2)) -eq 'A001 : りんご') "$(F 'FormTest_ListCount' '注文') $(F 'FormTest_ListText' @('注文', 1, 2))"
+    $null = F 'FormTest_Set' @('フリガナ', 'ヤマダ タロウ')
+    Check '変更すると未保存の印' ((F 'FormTest_Caption') -like '*未保存*') (F 'FormTest_Caption')
+    $null = F 'FormTest_Do' '保存'
+    Check '保存' ((Query "SELECT フリガナ FROM [顧客] WHERE 顧客ID=1") -eq 'ヤマダ タロウ' -and (F 'FormTest_Caption') -like '*保存しました*') (F 'FormTest_Caption')
+    $null = F 'FormTest_Set' @('メール', 'sato@example.com')
+    $null = F 'FormTest_Do' '保存'
+    Check 'DB エラーは保存しない' ((Msg) -like '*保存できませんでした*' -and (Query "SELECT メール FROM [顧客] WHERE 顧客ID=1") -eq 'yamada@example.com') (Msg)
+    $null = F 'FormTest_Do' '次へ'
+    Check '未保存を捨てて次へ' ((F 'FormTest_Key') -eq '2') (F 'FormTest_Key')
+    $null = F 'FormTest_Do' '次へ'
+    Check '最後' ((Msg) -eq '最後のデータです' -and (F 'FormTest_Key') -eq '2') (Msg)
+    $null = F 'FormTest_Do' '前へ'
+    Check '前へ' ((F 'FormTest_Key') -eq '1')
+    $null = F 'FormTest_Do' '追加:注文'
+    Check '子を追加する画面' ((F 'FormTest_Depth') -eq 2 -and (F 'FormTest_Table') -eq '注文' -and (F 'FormTest_Get' '顧客ID') -eq '1 : 山田太郎') "$(F 'FormTest_Table') $(F 'FormTest_Get' '顧客ID')"
+    $null = F 'FormTest_Set' @('商品コード', 'B002 : みかん')
+    $null = F 'FormTest_Set' @('数量', '4')
+    $null = F 'FormTest_Do' '保存'
+    Check '子を保存' ((F 'FormTest_Key') -ne '' -and (Query "SELECT COUNT(*) FROM [注文] WHERE 顧客ID=1") -eq 2) (Msg)
+    $null = F 'FormTest_Close'
+    Check '閉じると親の一覧が増える' ((F 'FormTest_Depth') -eq 1 -and (F 'FormTest_ListCount' '注文') -eq 3) (F 'FormTest_ListCount' '注文')
+    $null = F 'FormTest_OpenListRow' @('注文', 1)
+    Check '一覧から子を開く' ((F 'FormTest_Depth') -eq 2 -and (F 'FormTest_Table') -eq '注文')
+    $null = F 'FormTest_Close'
+    $null = F 'FormTest_Do' '新規'
+    $null = F 'FormTest_Do' '保存'
+    Check '必須のチェック' ((Msg) -like '*顧客名: 必須*') (Msg)
+    $null = F 'FormTest_Set' @('顧客名', '画面太郎')
+    $null = F 'FormTest_Do' '保存'
+    Check '新規で追加' ((Query "SELECT COUNT(*) FROM [顧客]") -eq 3 -and (F 'FormTest_Key') -eq '3') (F 'FormTest_Key')
+    $null = F 'FormTest_Do' '削除'
+    Check '削除' ((Query "SELECT COUNT(*) FROM [顧客]") -eq 2 -and (Msg) -eq '削除しました') (Msg)
+    $null = F 'FormTest_Do' '削除'
+    Check '参照されているデータは消さない' ((Msg) -like '*削除できませんでした*' -and (Query "SELECT COUNT(*) FROM [顧客]") -eq 2) (Msg)
+    $null = F 'FormTest_Search' '1 : 山田太郎'
+    Check '検索で移る' ((F 'FormTest_Key') -eq '1') (F 'FormTest_Key')
+    $before = (F 'FormTest_CtlInfo' '顧客名').Split(',')
+    $null = F 'FormTest_Close'
+    Check '閉じた' ((F 'FormTest_Depth') -eq 0)
+
+    $ly = Sh 'L_顧客'
+    $shp = FindShape $ly '[顧客名]'
+    $shp.Left = $shp.Left + 60; $shp.Width = 250
+    $bad = $ly.Shapes.AddShape(1, $shp.Left, $shp.Top + 300, 80, 20); $bad.TextFrame2.TextRange.Text = '[ないもの]'
+    $null = F 'FormTest_Open' @('顧客', '1')
+    $after = (F 'FormTest_CtlInfo' '顧客名').Split(',')
+    Check '図形を動かすと画面も変わる' ([int]$after[0] -eq [int]$before[0] + 60 -and [int]$after[2] -eq 250 -and $after[4] -eq 'TextBox') "$($before -join ',') → $($after -join ',')"
+    Check 'わからない図形は知らせる' ((Msg) -like '*ないもの*' -and (F 'FormTest_Depth') -eq 1) (Msg)
+    $null = F 'FormTest_Close'
+    $bad.Delete()
+
+    $ok = $xl.Run("'$($wb.Name)'!Excess_OnDoubleClick", $q1, $q1.Range('C6'))
+    Check 'クエリ結果のダブルクリックで開く' ($ok -and (F 'FormTest_Table') -eq '注文' -and (F 'FormTest_Key') -eq [string]$q1.Range('A6').Value2) "$ok $(F 'FormTest_Table') $(F 'FormTest_Key')"
+    $null = F 'FormTest_Close'
+    $ok = $xl.Run("'$($wb.Name)'!Excess_OnDoubleClick", $dc, $dc.Range('B6'))
+    Check '入力シートは主キーの列だけ' (-not $ok -and (F 'FormTest_Depth') -eq 0)
+
+    Write-Host "[22] 案件管理サンプル"
+    $smp = Join-Path $work 'sample.accdb'
+    $null = Run1 'BuildSampleAt' $smp
+    Check 'サンプルができた' ((Msg) -like '*サンプルを作りました*' -and (Test-Path $smp)) (Msg)
+    function SQuery($sql) {
+        $cn = New-Object -ComObject ADODB.Connection
+        $cn.Open("Provider=Microsoft.ACE.OLEDB.12.0;Data Source=$smp")
+        $rs = $cn.Execute($sql); $v = $rs.Fields.Item(0).Value; $rs.Close(); $cn.Close(); $v
+    }
+    $qa = Sh 'Q_案件一覧'
+    Check '案件一覧（完了を除き、ステータス順）' ($qa.Range('A2').Text -like '5 件*' -and $qa.Range('B6').Text -eq '工場IoT導入' -and $qa.Range('D6').Text -eq '高橋 健') "$($qa.Range('A2').Text) $($qa.Range('B6').Text) $($qa.Range('D6').Text)"
+    $qs = Sh 'Q_ステータス別'
+    Check 'ステータス別' ($qs.Range('A6').Text -eq '新規' -and $qs.Range('A7').Text -eq '対応中' -and $qs.Range('B7').Value2 -eq 3 -and $qs.Range('A9').Text -eq '完了') "$($qs.Range('A6').Text) $($qs.Range('A7').Text) $($qs.Range('B7').Value2)"
+    $qh = Sh 'Q_対応履歴一覧'
+    Check '対応履歴一覧（3 テーブル先まで結合）' ($qh.Range('A2').Text -like '7 件*' -and $qh.Range('D6').Text -eq '山田工業株式会社' -and $qh.Range('E6').Text -eq '高橋 健') "$($qh.Range('A2').Text) $($qh.Range('D6').Text) $($qh.Range('E6').Text)"
+    Check '画面レイアウト' ((HasSheet $wb 'L_案件') -and (HasSheet $wb 'L_顧客'))
+
+    $ok = $xl.Run("'$($wb.Name)'!Excess_OnDoubleClick", $qa, $qa.Range('C6'))
+    Check '一覧から案件を開く' ($ok -and (F 'FormTest_Table') -eq '案件' -and (F 'FormTest_Key') -eq '2') "$(F 'FormTest_Table') $(F 'FormTest_Key')"
+    Check '参照先は「キー : 名前」' ((F 'FormTest_Get' '顧客ID') -eq '2 : 山田工業株式会社' -and (F 'FormTest_Get' 'ステータス') -eq '新規') "$(F 'FormTest_Get' '顧客ID') / $(F 'FormTest_Get' 'ステータス')"
+    Check '対応履歴の一覧' ((F 'FormTest_ListCount' '対応履歴') -eq 2 -and (F 'FormTest_ListText' @('対応履歴', 1, 3)) -eq '3 : 高橋 健') "$(F 'FormTest_ListCount' '対応履歴') $(F 'FormTest_ListText' @('対応履歴', 1, 3))"
+    Check '長いテキストは複数行の欄' ((F 'FormTest_CtlInfo' '内容') -like '*,56,TextBox') (F 'FormTest_CtlInfo' '内容')
+    $null = F 'FormTest_Set' @('ステータス', '対応中')
+    $null = F 'FormTest_Do' '保存'
+    Check 'ステータスを変えて保存' ((SQuery "SELECT ステータス FROM [案件] WHERE 案件ID=2") -eq '対応中')
+    $null = F 'FormTest_Set' @('見込金額', 'たくさん')
+    $null = F 'FormTest_Do' '保存'
+    Check '型のチェック' ((Msg) -like '*見込金額*' -and (SQuery "SELECT 見込金額 FROM [案件] WHERE 案件ID=2") -eq 1200000) (Msg)
+    $null = F 'FormTest_Do' '新規'
+    $null = F 'FormTest_Set' @('案件名', '新案件')
+    $null = F 'FormTest_Set' @('顧客ID', '3 : みどり食品株式会社')
+    $null = F 'FormTest_Do' '保存'
+    Check '新しい案件（既定値が入る）' ((F 'FormTest_Key') -eq '7' -and (SQuery "SELECT ステータス & '/' & 優先度 FROM [案件] WHERE 案件ID=7") -eq '新規/中') (F 'FormTest_Key')
+    $null = F 'FormTest_Do' '追加:対応履歴'
+    Check '対応履歴を追加する画面' ((F 'FormTest_Table') -eq '対応履歴' -and (F 'FormTest_Get' '案件ID') -eq '7 : 新案件') (F 'FormTest_Get' '案件ID')
+    $null = F 'FormTest_Set' @('対応内容', "電話で状況を確認`r`n来週に再訪問")
+    $null = F 'FormTest_Do' '保存'
+    $null = F 'FormTest_Close'
+    Check '対応履歴を保存（対応日は既定値）' ((F 'FormTest_ListCount' '対応履歴') -eq 2 -and $null -ne (SQuery "SELECT 対応日 FROM [対応履歴] WHERE 案件ID=7")) (F 'FormTest_ListCount' '対応履歴')
+    $null = F 'FormTest_Do' '削除'
+    Check '履歴のある案件は消さない' ((Msg) -like '*削除できませんでした*' -and (SQuery "SELECT COUNT(*) FROM [案件]") -eq 7) (Msg)
+    $null = F 'FormTest_Close'
+
+    Write-Host "[23] 配布版でクエリと画面"
+    $t3q = Join-Path $work 'tool3q.xlsm'
+    $null = $xl.Run("'$($wb.Name)'!MakeToolAt", $t3q, 3, $false, $false)
+    $w4 = $xl.Workbooks.Open($t3q)
+    $null = $xl.Run("'$($w4.Name)'!Excess_SetSilent", $true)
+    Check 'クエリ結果は消えている' ($w4.Worksheets.Item('Q_案件一覧').Range('A6').Text -eq '' -and (HasSheet $w4 'クエリ定義') -and (HasSheet $w4 'L_案件'))
+    $null = RunW $w4 'RunQueryNamed' '案件一覧'
+    Check 'クエリは実行できる' ((MsgIn $w4) -eq '案件一覧: 6 件') (MsgIn $w4)
+    $null = RunW $w4 'Excess_SaveQueriesToDb'
+    Check 'DB への保存は拒否' ((MsgIn $w4) -like '*使えません*') (MsgIn $w4)
+    $null = RunW $w4 'FormTest_Open' @('案件', '1')
+    Check '画面は使える' ((RunW $w4 'FormTest_Get' '案件名') -eq '基幹システム更新')
+    $null = RunW $w4 'FormTest_Close'
+    $w4.Close($false)
+
     $wb.Close($false)
 }
 finally {

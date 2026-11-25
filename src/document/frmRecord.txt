@@ -1,0 +1,14 @@
+' Excess: record form. Controls are added at run time from the layout sheet.
+Public Controller As Object
+
+Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)
+    If CloseMode = 0 Then
+        If Not Controller Is Nothing Then
+            If Not Controller.CanClose() Then
+                Cancel = True
+                Exit Sub
+            End If
+        End If
+    End If
+    Set Controller = Nothing
+End Sub

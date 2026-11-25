@@ -20,19 +20,19 @@ Public Sub Excess_RunSql()
     EndBusy
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     EndBusy
     CloseConn cn
     Dim ws As Worksheet
     Set ws = GetSheet(SH_SQL)
-    ws.Range(SQL_STATUS_CELL).Value = "エラー: " & Err.Description
+    ws.Range(SQL_STATUS_CELL).Value = "エラー: " & ehMsg
     ws.Range(SQL_STATUS_CELL).Font.Color = RGB(192, 0, 0)
-    WriteLog "エラー", Err.Description
-    Notify "SQL の実行でエラーが起きました。" & vbCrLf & Err.Description, vbExclamation
+    WriteLog "エラー", ehMsg
+    Notify "SQL の実行でエラーが起きました。" & vbCrLf & ehMsg, vbExclamation
 End Sub
 
 Private Sub RunSqlCore(ByVal cn As Object, ByVal ws As Worksheet)
-    Dim sql As String, head As String, rs As Object, n As Long, data As Variant, out() As Variant
-    Dim nR As Long, nC As Long, i As Long, j As Long, v As Variant, f As Long
+    Dim sql As String, head As String, rs As Object, n As Long, nR As Long
 
     sql = Trim$(CStr(ws.Range(SQL_TEXT_CELL).Value))
     Do While Right$(sql, 1) = ";" Or Right$(sql, 1) = vbLf Or Right$(sql, 1) = vbCr
@@ -60,38 +60,7 @@ Private Sub RunSqlCore(ByVal cn As Object, ByVal ws As Worksheet)
             RefreshTableListCore cn
             Exit Sub
         End If
-        nC = rs.Fields.Count
-        For f = 0 To nC - 1
-            With ws.Cells(SQL_RESULT_ROW, f + 1)
-                .Value = "'" & rs.Fields(f).Name
-                .Interior.Color = CLR_HEADER
-                .Font.Color = CLR_HEADER_FONT
-                .Font.Bold = True
-            End With
-        Next
-        If Not rs.EOF Then
-            data = rs.GetRows(SQL_MAX_ROWS)
-            nR = UBound(data, 2) + 1
-            ReDim out(1 To nR, 1 To nC)
-            For i = 1 To nR
-                For j = 1 To nC
-                    v = data(j - 1, i - 1)
-                    If IsNull(v) Then
-                        out(i, j) = Empty
-                    ElseIf VarType(v) = vbString Then
-                        If Len(v) > 32767 Then v = Left$(v, 32767)
-                        out(i, j) = "'" & v
-                    ElseIf VarType(v) = vbDecimal Then
-                        out(i, j) = CDbl(v)
-                    ElseIf IsArray(v) Then
-                        out(i, j) = "(バイナリ)"
-                    Else
-                        out(i, j) = v
-                    End If
-                Next
-            Next
-            ws.Cells(SQL_RESULT_ROW + 1, 1).Resize(nR, nC).Value = out
-        End If
+        nR = WriteRecordset(rs, ws, SQL_RESULT_ROW, SQL_MAX_ROWS)
         ws.Range(SQL_STATUS_CELL).Value = nR & " 件" & IIf(nR >= SQL_MAX_ROWS, "（" & SQL_MAX_ROWS & " 件で打ち切り）", "") & _
                                           "（" & Format$(Now, "hh:nn:ss") & "）"
         rs.Close

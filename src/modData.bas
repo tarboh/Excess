@@ -145,10 +145,11 @@ Public Sub Excess_InsertActiveSheet()
     EndBusy
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     EndBusy
     CloseConn cn
-    WriteLog "エラー", Err.Description
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    WriteLog "エラー", ehMsg
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
 Private Sub InsertCore(ByVal cn As Object, ByVal ws As Worksheet)
@@ -408,7 +409,7 @@ Private Function ExecUpdate(ByVal cn As Object, ByVal cache As Object, ByVal t A
     ExecUpdate = True
 End Function
 
-Private Function NewCommand(ByVal cn As Object, ByVal sql As String) As Object
+Public Function NewCommand(ByVal cn As Object, ByVal sql As String) As Object
     Dim cmd As Object
     Set cmd = CreateObject("ADODB.Command")
     Set cmd.ActiveConnection = cn
@@ -417,7 +418,7 @@ Private Function NewCommand(ByVal cn As Object, ByVal sql As String) As Object
     Set NewCommand = cmd
 End Function
 
-Private Sub AddParam(ByVal cmd As Object, ByVal info As Object)
+Public Sub AddParam(ByVal cmd As Object, ByVal info As Object)
     Dim p As Object
     Set p = cmd.CreateParameter("p" & cmd.Parameters.Count, ParamType(info), adParamInput)
     Select Case ParamType(info)
@@ -434,7 +435,7 @@ Private Sub AddParam(ByVal cmd As Object, ByVal info As Object)
     cmd.Parameters.Append p
 End Sub
 
-Private Sub SetParam(ByVal p As Object, ByVal info As Object, ByVal v As Variant)
+Public Sub SetParam(ByVal p As Object, ByVal info As Object, ByVal v As Variant)
     ' 一度実行すると ADO が長いテキストのパラメータを普通のテキスト（255 文字）に
     ' 書き換えてしまうので、毎回型とサイズを付け直す
     If ParamType(info) = adLongVarWChar Then
@@ -444,7 +445,7 @@ Private Sub SetParam(ByVal p As Object, ByVal info As Object, ByVal v As Variant
     p.Value = v
 End Sub
 
-Private Function ParamType(ByVal info As Object) As Long
+Public Function ParamType(ByVal info As Object) As Long
     Select Case info("adoType")
         Case adWChar, adVarWChar, adLongVarWChar
             If info("isLong") Then ParamType = adLongVarWChar Else ParamType = adVarWChar
@@ -542,10 +543,11 @@ Public Sub Excess_LoadActiveSheet()
     EndBusy
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     EndBusy
     CloseConn cn
-    WriteLog "エラー", Err.Description
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    WriteLog "エラー", ehMsg
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
 Public Sub LoadCore(ByVal cn As Object, ByVal ws As Worksheet)
@@ -642,9 +644,10 @@ Public Sub Excess_RefreshColumnsActiveSheet()
     Notify "見出しを DB の列に合わせました。"
     Exit Sub
 EH:
+    Dim ehMsg As String: ehMsg = Err.Description
     EndBusy
     CloseConn cn
-    Notify "エラーが起きました。" & vbCrLf & Err.Description, vbCritical
+    Notify "エラーが起きました。" & vbCrLf & ehMsg, vbCritical
 End Sub
 
 '==============================================================================
