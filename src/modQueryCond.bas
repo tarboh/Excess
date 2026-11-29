@@ -1,9 +1,13 @@
 Attribute VB_Name = "modQueryCond"
 '==============================================================================
-' Excess - クエリの条件（Q_ シートの左側の 2 つの表）
+' Excess - クエリの条件（Q_ シートの左側の表）
 '
 '   ［グループ］  グループ | つなぎ方 | 否定 |      |           | メモ
 '   ［条件］      グループ | 列       | 比べ方 | 値 | 値（まで） | メモ
+'   ［結合］      テーブル | つなぐ相手 | 結合の種類 | ON（つなぐ列） |  | メモ
+'
+'   ［結合］は［実行］のたびに、使った結合を Excess が書き出す。つなぎ方の候補が 2 つ以上あるテーブルは
+'   ON のセルをプルダウンにして選べるようにし、選んだものは次の実行でも使う（デザインと一緒に保存する）。
 '
 '   グループの名前は「-」で区切って入れ子にする（A, A-1, A-1-a …）。
 '   グループ欄が空か「（全体）」なら根。表に書いていない親は AND とみなす。
@@ -18,6 +22,8 @@ Public Const QC_COL_LAST As Long = 6
 Public Const QC_GROUP_MARK As String = "［グループ］"
 Public Const QC_COND_MARK As String = "［条件］"
 Public Const QC_ROOT As String = "（全体）"
+Public Const QC_JOIN_MARK As String = "［結合］"
+Public Const JOIN_BASE As String = "（起点）"
 Public Const OP_EXPR As String = "式（そのまま）"
 Public Const OP_LIST As String = "等しい,等しくない,より小さい,以下,より大きい,以上,含む,含まない,で始まる,で終わる,あいまい（* ?）,範囲,いずれか,いずれでもない,空,空でない,式（そのまま）"
 Public Const CONN_LIST As String = "AND,OR"
@@ -52,18 +58,35 @@ Public Function CondTableRows(ByVal ws As Worksheet, ByRef gFirst As Long, ByRef
     cFirst = cm + 2
     r = cFirst
     Do While IsEntryRow(ws, r) And r < cFirst + 5000
+        If CStr(ws.Cells(r, 1).Value) = QC_JOIN_MARK Then Exit Do
         r = r + 1
     Loop
     cLast = r - 1
     CondTableRows = True
 End Function
 
+' 結合の表の行（jFirst～jLast。行がなければ jLast < jFirst）。見出しがなければ False
+Public Function JoinTableRows(ByVal ws As Worksheet, ByRef jFirst As Long, ByRef jLast As Long) As Boolean
+    Dim jm As Long, r As Long
+    jm = FindCondMark(ws, QC_JOIN_MARK)
+    If jm = 0 Then Exit Function
+    jFirst = jm + 2
+    r = jFirst
+    Do While Len(CellStr(ws.Cells(r, 1).Value)) > 0 And r < jFirst + 1000
+        r = r + 1
+    Loop
+    jLast = r - 1
+    JoinTableRows = True
+End Function
+
 '==============================================================================
 ' 表を作る（CreateQuerySheet から）
 '   groups: Array(グループ, つなぎ方, 否定, メモ)　conds: Array(グループ, 列, 比べ方, 値, 値（まで）, メモ)
+'   joins : Array(テーブル, ON)（前に選んだ結合。次の［実行］で書き直す）
 '==============================================================================
-Public Sub WriteCondTables(ByVal ws As Worksheet, ByVal top As Long, ByVal groups As Collection, ByVal conds As Collection)
-    Dim nG As Long, nC As Long, r As Long, a As Variant, cm As Long, hasRoot As Boolean, k As Long
+Public Sub WriteCondTables(ByVal ws As Worksheet, ByVal top As Long, ByVal groups As Collection, ByVal conds As Collection, _
+                           Optional ByVal joins As Collection = Nothing)
+    Dim nG As Long, nC As Long, r As Long, a As Variant, cm As Long, hasRoot As Boolean, k As Long, jm As Long
 
     If Not groups Is Nothing Then
         For Each a In groups
@@ -110,8 +133,106 @@ Public Sub WriteCondTables(ByVal ws As Worksheet, ByVal top As Long, ByVal group
             r = r + 1
         Next
     End If
+
+    ' ［結合］（条件の表との間を 1 行あける）
+    jm = cm + 2 + nC + 1
+    WriteJoinHead ws, jm
+    r = jm + 2
+    If Not joins Is Nothing Then
+        For Each a In joins
+            If Len(CStr(a(0))) > 0 Then
+                ws.Cells(r, 1).Value = "'" & CStr(a(0))
+                ws.Cells(r, 4).Value = "'" & CStr(a(1))
+                FormatJoinRow ws, r, Len(CStr(a(1))) > 0
+                r = r + 1
+            End If
+        Next
+    End If
     PlaceCondButtons ws
 End Sub
+
+Private Sub WriteJoinHead(ByVal ws As Worksheet, ByVal jm As Long)
+    MarkRow ws, jm, QC_JOIN_MARK
+    With ws.Cells(jm, 2)
+        .Value = "［実行］のたびに、使った結合を書き出します。候補が 2 つ以上あるときは ON のセルで選べます"
+        .Font.Size = 8
+        .Font.Color = RGB(128, 128, 128)
+    End With
+    HeadRow ws, jm + 1, Array("テーブル", "つなぐ相手", "結合の種類", "ON（つなぐ列）", "", "メモ")
+End Sub
+
+Private Sub FormatJoinRow(ByVal ws As Worksheet, ByVal r As Long, ByVal choosable As Boolean)
+    With ws.Range(ws.Cells(r, 1), ws.Cells(r, QC_COL_LAST))
+        .NumberFormat = "@"
+        .Interior.Color = CLR_HINT
+        .Borders.LineStyle = xlContinuous
+        .Borders.Color = RGB(220, 220, 220)
+        .Font.Size = 9
+    End With
+    If choosable Then ws.Cells(r, 4).Interior.Color = CLR_INPUT
+End Sub
+
+' ［結合］の表を、今回使った結合で書き直す（BuildQuerySql から）
+'   rows: Dictionary(table, parent, kind, label, cands（ON の候補の Collection）, note)
+Public Sub WriteJoinTable(ByVal ws As Worksheet, ByVal rows As Collection)
+    Dim jm As Long, gF As Long, gL As Long, cF As Long, cL As Long, last As Long, x As Long, k As Long, r As Long
+    Dim it As Variant, lst As String, c As Variant, okList As Boolean
+    jm = FindCondMark(ws, QC_JOIN_MARK)
+    If jm = 0 Then
+        If Not CondTableRows(ws, gF, gL, cF, cL) Then Exit Sub
+        jm = cL + 2
+        WriteJoinHead ws, jm
+    End If
+    last = jm + 2
+    For k = 1 To QC_COL_LAST
+        x = ws.Cells(ws.Rows.Count, k).End(xlUp).Row
+        If x > last Then last = x
+    Next
+    With ws.Range(ws.Cells(jm + 2, 1), ws.Cells(last, QC_COL_LAST))
+        .Validation.Delete
+        .Clear
+        .Font.Name = "Meiryo UI"
+        .Font.Size = 10
+    End With
+    r = jm + 2
+    For Each it In rows
+        ws.Cells(r, 1).Value = "'" & it("table")
+        ws.Cells(r, 2).Value = "'" & it("parent")
+        ws.Cells(r, 3).Value = it("kind")
+        ws.Cells(r, 4).Value = "'" & it("label")
+        ws.Cells(r, 6).Value = it("note")
+        FormatJoinRow ws, r, it("cands").Count > 1
+        If it("cands").Count > 1 Then
+            lst = "": okList = True
+            For Each c In it("cands")
+                If InStr(c, ",") > 0 Then okList = False
+                lst = lst & IIf(Len(lst) > 0, ",", "") & c
+            Next
+            If okList And Len(lst) <= 255 Then
+                With ws.Cells(r, 4).Validation
+                    .Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:=lst
+                    .InputTitle = "ON（つなぐ列）"
+                    .InputMessage = "このテーブルをつなぐ列を選べます。選んだものは次の［実行］から使います。"
+                    .ShowInput = True
+                End With
+            End If
+        End If
+        r = r + 1
+    Next
+End Sub
+
+' ［結合］の表で選んである ON（テーブル名の小文字 → 「表.列 = 表.列」）
+Public Function ReadJoinChoices(ByVal ws As Worksheet) As Object
+    Dim d As Object, jF As Long, jL As Long, r As Long, t As String, lbl As String
+    Set d = NewDict()
+    Set ReadJoinChoices = d
+    If Not JoinTableRows(ws, jF, jL) Then Exit Function
+    For r = jF To jL
+        t = CellStr(ws.Cells(r, 1).Value)
+        lbl = CellStr(ws.Cells(r, 4).Value)
+        If Len(t) > 0 And Len(lbl) > 0 Then d(LCase$(t)) = lbl
+    Next
+End Function
 
 Private Sub MarkRow(ByVal ws As Worksheet, ByVal r As Long, ByVal mark As String)
     ws.Cells(r, 1).Value = mark
@@ -211,7 +332,10 @@ End Sub
 Public Sub AddCondRowCore(ByVal ws As Worksheet, Optional ByVal n As Long = 5)
     Dim gF As Long, gL As Long, cF As Long, cL As Long
     If Not CondTableRows(ws, gF, gL, cF, cL) Then Exit Sub
+    ' 下の［結合］の表を押し下げる（左の A～F だけ）
+    ws.Range(ws.Cells(cL + 1, 1), ws.Cells(cL + n, QC_COL_LAST)).Insert Shift:=xlShiftDown
     FormatCondRows ws, cL + 1, cL + n
+    PlaceCondButtons ws
     ws.Cells(cL + 1, 1).Select
 End Sub
 
@@ -221,6 +345,7 @@ End Sub
 '     groups: 名前 → Dictionary(conn, neg, row)
 '     conds : Collection of Dictionary(group, col, op, v1, v2, row)
 '     ws    : シート（エラーの色付けに使う）
+'     joins : ［結合］の表で選んである ON（テーブル名の小文字 → ON）
 '==============================================================================
 Public Function ReadQueryConds(ByVal ws As Worksheet, ByRef errs As Collection) As Object
     Dim d As Object, groups As Object, conds As New Collection, g As Object, c As Object
@@ -231,6 +356,7 @@ Public Function ReadQueryConds(ByVal ws As Worksheet, ByRef errs As Collection) 
     Set d("groups") = groups
     Set d("conds") = conds
     Set d("ws") = ws
+    Set d("joins") = ReadJoinChoices(ws)
     Set ReadQueryConds = d
     If Not CondTableRows(ws, gF, gL, cF, cL) Then Exit Function
 
@@ -481,8 +607,9 @@ Private Function LeafSql(ByVal c As Object, ByRef emsg As String) As String
             For Each v In SplitValues(v1)
                 If Len(lits) > 0 Then lits = lits & ", "
                 lits = lits & Lit(CStr(v), k, emsg)
+                If Len(emsg) > 0 Then Exit Function     ' 型に合わない値（「…は数値ではありません」など）をそのまま知らせる
             Next
-            If Len(lits) = 0 Then emsg = "値がありません（カンマか改行で区切って書きます）": Exit Function
+            If Len(lits) = 0 Then emsg = "値がありません（1 つでもかまいません。いくつか書くときはカンマか改行で区切ります）": Exit Function
             LeafSql = e & IIf(op = "いずれか", " In (", " Not In (") & lits & ")"
         Case "空"
             If k = "text" Then LeafSql = "(" & e & " Is Null Or " & e & " = '')" Else LeafSql = e & " Is Null"

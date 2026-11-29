@@ -75,11 +75,25 @@ try {
     function Conds($ws, $rows) {
         # 左の条件の表（列: グループ 列 比べ方 値 値（まで） メモ）。前の条件は消す
         $r = (CondMark $ws '［条件］') + 2
-        $null = $ws.Range($ws.Cells.Item($r, 1), $ws.Cells.Item($r + 30, 6)).ClearContents()
+        $last = $r + 30
+        $jm = CondMark $ws '［結合］'
+        if ($jm -gt 0) { $last = $jm - 2 }      # 下の［結合］の表は消さない
+        $null = $ws.Range($ws.Cells.Item($r, 1), $ws.Cells.Item($last, 6)).ClearContents()
         foreach ($row in $rows) {
             for ($i = 0; $i -lt $row.Count; $i++) { if ($null -ne $row[$i]) { $ws.Cells.Item($r, 1 + $i).Value2 = [string]$row[$i] } }
             $r++
         }
+    }
+    function JoinRow($ws, $table) {
+        # 左下の［結合］の表で、テーブルの行（テーブル, つなぐ相手, 結合の種類, ON, メモ, 行）
+        $jm = CondMark $ws '［結合］'
+        if ($jm -eq 0) { return $null }
+        $v = $ws.Range('A1:F300').Value2
+        for ($r = $jm + 2; $r -le 300; $r++) {
+            if ([string]$v[$r, 1] -eq '') { break }
+            if ([string]$v[$r, 1] -eq $table) { return @([string]$v[$r, 1], [string]$v[$r, 2], [string]$v[$r, 3], [string]$v[$r, 4], [string]$v[$r, 6], $r) }
+        }
+        return $null
     }
     function Groups($ws, $rows) {
         # 左のグループの表（列: グループ つなぎ方 否定）。（全体）の行から書き直す
@@ -289,6 +303,38 @@ try {
     $null = F 'ReloadTableCore' $tp
     Check '再読込で消える' ($tp.Range('H13').Text -eq '')
 
+    Write-Host "[11-2] 列の順番を入れ替える"
+    # 商品: C 商品コード / D 商品名 / E 単価 / F 在庫 / G 備考。14 行目は A001
+    function ColOrder($t) {
+        $cn = New-Object -ComObject ADODB.Connection
+        $cn.Open("Provider=Microsoft.ACE.OLEDB.12.0;Data Source=$db")
+        $rs = $cn.OpenSchema(4, @($null, $null, $t)); $a = @()
+        while (-not $rs.EOF) { $a += [pscustomobject]@{ o = [int]$rs.Fields.Item('ORDINAL_POSITION').Value; n = [string]$rs.Fields.Item('COLUMN_NAME').Value }; $rs.MoveNext() }
+        $rs.Close(); $cn.Close()
+        (($a | Sort-Object o | ForEach-Object { $_.n }) -join ',')
+    }
+    Check '［列を左へ］［列を右へ］のボタン' ((HasAction $tp 'Excess_MoveColumnLeft') -and (HasAction $tp 'Excess_MoveColumnRight'))
+    $c = F 'MoveColumnCore' @($tp, 3, -1)
+    Check 'いちばん左の列は左へ動かせない' ($c -eq 0 -and (Msg) -like '*これ以上左へは動かせません*') (Msg)
+    $c = F 'MoveColumnCore' @($tp, 4, -1)
+    Check 'C 列へ動かしてもテーブル名（1 行目）はそのまま' ($c -eq 3 -and $tp.Range('C1').Text -eq '商品' -and $tp.Range('D1').Text -eq '' -and $tp.Range('C13').Text -eq '商品名' -and $tp.Range('D13').Text -eq '商品コード' -and $tp.Range('C3').Text -like '*左へ動かしました*') "$($tp.Range('C1').Text) [$($tp.Range('D1').Text)] $($tp.Range('C13').Text)"
+    $null = F 'MoveColumnCore' @($tp, 3, 1)
+    $c = F 'MoveColumnCore' @($tp, 7, -1)
+    Check '列を左へ（定義もレコードも一緒に動く）' ($c -eq 6 -and $tp.Range('F13').Text -eq '備考' -and $tp.Range('G13').Text -eq '在庫' -and $tp.Range('F14').Text -eq '青森産' -and $tp.Range('G14').Value2 -eq 50 -and $tp.Range('F5').Text -eq '長いテキスト' -and $tp.Range('C3').Text -like '*左へ動かしました*') "$c $($tp.Range('F13').Text) $($tp.Range('F14').Text) $($tp.Range('C3').Text)"
+    Check '順番が変わった列は橙、レコードはロック' ($tp.Range('F13').Interior.Color -eq 0x99E5FF -and $tp.Range('G13').Interior.Color -eq 0x99E5FF -and $tp.Range('E13').Interior.Color -ne 0x99E5FF -and $tp.ProtectContents -and $tp.Range('E14').Locked) "$($tp.Range('F13').Interior.Color) $($tp.ProtectContents)"
+    $c = F 'MoveColumnCore' @($tp, 6, 1)
+    Check '元の位置に戻すと印もロックも消える' ($c -eq 7 -and $tp.Range('G13').Text -eq '備考' -and $tp.Range('F13').Interior.Color -ne 0x99E5FF -and $tp.Range('G13').Interior.Color -ne 0x99E5FF -and -not $tp.ProtectContents) "$c $($tp.ProtectContents)"
+    $null = F 'MoveColumnCore' @($tp, 7, -1)
+    $c = F 'AddColumnDraft' @($tp, '下書き')
+    $null = F 'MoveColumnCore' @($tp, $c, -1)
+    $null = F 'ApplyTableDefCore' $tp
+    Check '反映すると DB の列の順番も変わる（足した列も途中に）' ((Msg) -like '*反映しました*足した列: 1*列の順番を変えました*' -and (Msg) -notlike '*注意*' -and (ColOrder '商品') -eq '商品コード,商品名,単価,備考,下書き,在庫') "$(Msg) / $(ColOrder '商品')"
+    Check '読み直したシートも同じ順番で、データはそのまま' ($tp.Range('F13').Text -eq '備考' -and $tp.Range('G13').Text -eq '下書き' -and $tp.Range('H13').Text -eq '在庫' -and $tp.Range('F14').Text -eq '青森産' -and $tp.Range('H14').Value2 -eq 50 -and $tp.Range('E14').Value2 -eq 150 -and -not $tp.ProtectContents) "$($tp.Range('F13').Text) $($tp.Range('H14').Text)"
+    $null = F 'DropColumnCore' @($tp, '下書き')
+    $null = F 'MoveColumnCore' @($tp, 6, 1)
+    $null = F 'ApplyTableDefCore' $tp
+    Check '元の順番に戻す' ((ColOrder '商品') -eq '商品コード,商品名,単価,在庫,備考' -and $tp.Range('G13').Text -eq '備考' -and $tp.Range('G14').Text -eq '青森産') "$(ColOrder '商品')"
+
     Write-Host "[12] 保存していない変更と、定義・データの相互ロック"
     Check '変更がなければロックなし' (-not $tc.ProtectContents)
     $tc.Range('E14').Value2 = 'ヤマダ'
@@ -441,6 +487,8 @@ try {
     Check '降順・式' ([double]$q1.Range('I15').Value2 -gt [double]$q1.Range('I16').Value2 -and [double]$q1.Range('O15').Value2 -eq 161) "$($q1.Range('I15').Value2) $($q1.Range('O15').Value2)"
     Check '列の元を覚える' ((F 'ResultSourceAt' @($q1, 3)) -eq '顧客.顧客名') (F 'ResultSourceAt' @($q1, 3))
     Check 'Q_ の結果にはオートフィルターを付けない' (-not $q1.AutoFilterMode)
+    $jb = JoinRow $q1 '注文'; $jc = JoinRow $q1 '顧客'; $jp = JoinRow $q1 '商品'
+    Check '使った結合を左下の［結合］に出す' ($jb[1] -eq '（起点）' -and $jc[1] -eq '注文' -and $jc[2] -eq 'LEFT JOIN' -and $jc[3] -eq '注文.顧客ID = 顧客.顧客ID' -and $jp[3] -eq '注文.商品コード = 商品.商品コード' -and $jc[4] -eq '') "$($jb -join '|') / $($jc -join '|') / $($jp -join '|')"
     $null = F 'AddQueryCore' '顧客別の数量'
     $q2 = Sh 'Q_顧客別の数量'
     Grid $q2 @( @('顧客.顧客名', $null, 'グループ化', '昇順'), @('注文.注文ID', '注文数', '件数'), @('注文.数量', $null, '合計') )
@@ -467,6 +515,17 @@ try {
     $null = F 'RunQueryNamed' '条件グループ'
     $want = Query "SELECT COUNT(*) $join WHERE p.商品名 NOT IN ('みかん', 'ぶどう')"
     Check 'いずれでもない（改行区切り）' ((Msg) -eq "条件グループ: $want 件") "$(Msg) / $want"
+    Conds $qg @(, @('', '商品.商品名', 'いずれか', 'りんご'))
+    $null = F 'RunQueryNamed' '条件グループ'
+    $want = Query "SELECT COUNT(*) $join WHERE p.商品名 IN ('りんご')"
+    Check 'いずれか（値が 1 つだけ）' ((Msg) -eq "条件グループ: $want 件" -and $want -gt 0) "$(Msg) / $want"
+    Conds $qg @(, @('', '注文.数量', 'いずれか', '3'))
+    $null = F 'RunQueryNamed' '条件グループ'
+    $want = Query "SELECT COUNT(*) $join WHERE o.数量 IN (3)"
+    Check 'いずれか（数値の値が 1 つだけ）' ((Msg) -eq "条件グループ: $want 件") "$(Msg) / $want"
+    Conds $qg @(, @('', '注文.数量', 'いずれか', 'A'))
+    $null = F 'RunQueryNamed' '条件グループ'
+    Check 'いずれか（数値の列に文字）は型の違いを知らせる' ((Msg) -like '*「A」は数値ではありません*') (Msg)
     Groups $qg @(, @('（全体）', 'OR'))
     Conds $qg @( @('', '顧客.顧客名', '等しい', '佐藤花子'), @('', '注文.数量', '以上', '3') )
     $null = F 'RunQueryNamed' '条件グループ'
@@ -765,6 +824,20 @@ try {
     Check 'ステータス別' ($qs.Range('I15').Text -eq '新規' -and $qs.Range('I16').Text -eq '対応中' -and $qs.Range('J16').Value2 -eq 3 -and $qs.Range('I18').Text -eq '完了') "$($qs.Range('I15').Text) $($qs.Range('I16').Text) $($qs.Range('J16').Value2)"
     $qh = Sh 'Q_対応履歴一覧'
     Check '対応履歴一覧（3 テーブル先まで結合）' ($qh.Range('A3').Text -like '7 件*' -and $qh.Range('L15').Text -eq '山田工業株式会社' -and $qh.Range('M15').Text -eq '高橋 健') "$($qh.Range('A3').Text) $($qh.Range('L15').Text) $($qh.Range('M15').Text)"
+    # 担当者へは「対応履歴.担当者ID」と「案件.担当者ID」の 2 本のリレーションがある
+    $jt = JoinRow $qh '担当者'
+    Check '候補が 2 つあるテーブルは ON を選べる' ($jt[1] -eq '対応履歴' -and $jt[3] -eq '対応履歴.担当者ID = 担当者.担当者ID' -and $jt[4] -like '候補 2 件*' -and $qh.Cells.Item($jt[5], 4).Validation.Type -eq 3) "$($jt -join '|')"
+    $qh.Cells.Item($jt[5], 4).Value2 = '案件.担当者ID = 担当者.担当者ID'
+    $null = F 'RunQueryNamed' '対応履歴一覧'
+    $jt = JoinRow $qh '担当者'
+    $mh = Msg
+    $sqlh = F 'PreviewQuerySqlCore' $qh
+    Check '選んだ ON で結合する（次の実行でも）' ($mh -eq '対応履歴一覧: 7 件' -and $jt[1] -eq '案件' -and $jt[3] -eq '案件.担当者ID = 担当者.担当者ID' -and $sqlh -like '*`[案件`].`[担当者ID`] = `[担当者`].`[担当者ID`]*' -and $sqlh -notlike '*`[対応履歴`].`[担当者ID`] = *') "$mh / $($jt -join '|') / $sqlh"
+    Check '選んだ結合はデザインと一緒に保存する' ((F 'SerializeQueryDesign' $qh) -like '*担当者*案件.担当者ID = 担当者.担当者ID*')
+    $qh.Cells.Item($jt[5], 4).Value2 = 'ないテーブル.x = 担当者.担当者ID'
+    $null = F 'RunQueryNamed' '対応履歴一覧'
+    $jt = JoinRow $qh '担当者'
+    Check 'ない結合を選んでいたら自動に戻して知らせる' ((Msg) -eq '対応履歴一覧: 7 件' -and $jt[1] -eq '対応履歴' -and $jt[4] -like '*自動に戻しました*') "$($jt -join '|')"
     Check '画面レイアウト' ((HasSheet $wb 'L_案件') -and (HasSheet $wb 'L_顧客'))
     $null = F 'Excess_GoList'
     Check '一覧は新しい DB' ($nav.Range('A2').Text -like '*sample.accdb*5 テーブル*') $nav.Range('A2').Text
@@ -854,7 +927,7 @@ try {
     Check 'テーブル削除は拒否' ((MsgIn $w3) -like '*テーブルの削除*使えません*' -and (Query "SELECT COUNT(*) FROM [注文]") -eq 4) (MsgIn $w3)
     $null = RunW $w3 'OpenTableNamed' '商品'
     $p3 = $w3.Worksheets.Item('T_商品')
-    Check '定義のボタンはない' (-not (HasAction $p3 'Excess_ApplyTableDef') -and -not (HasAction $p3 'Excess_DropTableColumn') -and (HasAction $p3 'Excess_SaveTableData')) ((Actions $p3) -join ',')
+    Check '定義のボタンはない' (-not (HasAction $p3 'Excess_ApplyTableDef') -and -not (HasAction $p3 'Excess_DropTableColumn') -and -not (HasAction $p3 'Excess_MoveColumnLeft') -and (HasAction $p3 'Excess_SaveTableData')) ((Actions $p3) -join ',')
     $null = RunW $w3 'ApplyTableDefCore' $p3
     Check '定義の変更は拒否' ((MsgIn $w3) -like '*列の定義の変更*使えません*') (MsgIn $w3)
     $s3 = $w3.Worksheets.Item('SQL')

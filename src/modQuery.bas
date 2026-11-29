@@ -279,7 +279,8 @@ End Sub
 '   conds : Array(グループ, 列, 比べ方, 値, 値（まで）, メモ)
 '==============================================================================
 Public Function CreateQuerySheet(ByVal qn As String, ByVal cols As Collection, Optional ByVal groups As Collection = Nothing, _
-                                 Optional ByVal conds As Collection = Nothing, Optional ByVal sql As String = "") As Worksheet
+                                 Optional ByVal conds As Collection = Nothing, Optional ByVal sql As String = "", _
+                                 Optional ByVal joins As Collection = Nothing) As Worksheet
     Dim ws As Worksheet, labels As Variant, i As Long, x As Single, prev As Object, w As Variant
     Set prev = ActiveSheet
     Set ws = FindQuerySheet(qn)
@@ -318,7 +319,7 @@ Public Function CreateQuerySheet(ByVal qn As String, ByVal cols As Collection, O
     ws.Range("A3").Value = "［実行］で結果を出します"
     ws.Range("A3").Font.Color = RGB(110, 110, 110)
     ws.Range("A3").Font.Size = 9
-    ws.Range("A4").Value = "左で条件、右で列を組みます。右の「列」に「テーブル.列」を並べると、リレーションをたどってテーブルを自動で結合します。" & _
+    ws.Range("A4").Value = "左で条件、右で列を組みます。右の「列」に「テーブル.列」を並べると、リレーションをたどってテーブルを自動で結合します（使った結合は左下の［結合］に出ます）。" & _
                            "条件の値は列の型に合わせて Excess が SQL にします（文字を ' で囲むなどは要りません）。"
     ws.Range("A4").Font.Size = 8
     ws.Range("A4").Font.Color = RGB(128, 128, 128)
@@ -359,7 +360,7 @@ Public Function CreateQuerySheet(ByVal qn As String, ByVal cols As Collection, O
     If Not cols Is Nothing Then WriteQueryGrid ws, cols
 
     ' 左: 条件
-    WriteCondTables ws, QG_MARK, groups, conds
+    WriteCondTables ws, QG_MARK, groups, conds, joins
 
     ws.Cells(QR_HEAD_ROW, QG_HEADCOL).Value = "結果"
     ws.Cells(QR_HEAD_ROW, QG_HEADCOL).Font.Bold = True
@@ -621,7 +622,7 @@ End Function
 ' デザイン（右の 5～11 行）・グループ・条件を文字にする（空の列も位置を残す）
 Public Function SerializeQueryDesign(ByVal ws As Worksheet) As String
     Dim last As Long, r As Long, c As Long, cells() As String, cols() As String, grid As String
-    Dim gF As Long, gL As Long, cF As Long, cL As Long, gtxt As String, ctxt As String
+    Dim gF As Long, gL As Long, cF As Long, cL As Long, gtxt As String, ctxt As String, jF As Long, jL As Long, jtxt As String
     last = QG_COL0 - 1
     For r = QG_SRC To QG_NOTE
         c = ws.Cells(r, ws.Columns.Count).End(xlToLeft).Column
@@ -642,7 +643,10 @@ Public Function SerializeQueryDesign(ByVal ws As Worksheet) As String
         gtxt = RowsText(ws, gF, gL, Array(1, 2, 3, 6))
         ctxt = RowsText(ws, cF, cL, Array(1, 2, 3, 4, 5, 6))
     End If
-    SerializeQueryDesign = DESIGN_V2 & SecSep() & grid & SecSep() & gtxt & SecSep() & ctxt
+    If JoinTableRows(ws, jF, jL) Then
+        If jL >= jF Then jtxt = RowsText(ws, jF, jL, Array(1, 4))     ' 結合: テーブルと ON（選んだつなぎ方）
+    End If
+    SerializeQueryDesign = DESIGN_V2 & SecSep() & grid & SecSep() & gtxt & SecSep() & ctxt & SecSep() & jtxt
 End Function
 
 Private Function RowsText(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long, ByVal colNos As Variant) As String
@@ -663,17 +667,20 @@ Private Function RowsText(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As L
 End Function
 
 ' 文字にしたデザインを、CreateQuerySheet に渡す形にする（前の形なら条件を移す）
-Public Sub ParseQueryDesign(ByVal s As String, ByRef cols As Collection, ByRef groups As Collection, ByRef conds As Collection)
+Public Sub ParseQueryDesign(ByVal s As String, ByRef cols As Collection, ByRef groups As Collection, ByRef conds As Collection, _
+                            Optional ByRef joins As Collection)
     Dim secs As Variant, raw As Collection
     Set cols = New Collection
     Set groups = New Collection
     Set conds = New Collection
+    Set joins = New Collection
     If Len(s) = 0 Then Exit Sub
     If Left$(s, Len(DESIGN_V2) + 1) = DESIGN_V2 & SecSep() Then
         secs = Split(s, SecSep())
         Set cols = SplitRows(secs(1), QG_NOTE - QG_SRC + 1)
         If UBound(secs) >= 2 Then Set groups = SplitRows(secs(2), 4)
         If UBound(secs) >= 3 Then Set conds = SplitRows(secs(3), 6)
+        If UBound(secs) >= 4 Then Set joins = SplitRows(secs(4), 2)
     Else
         Set raw = SplitRows(s, 8)
         OldColumnsToNew raw, cols, conds
@@ -745,12 +752,12 @@ End Function
 ' DB のクエリを開くシートを作る（デザインを戻せれば戻し、戻せなければ DB の SQL を見せる）
 Private Function SheetFromDbQuery(ByVal cn As Object, ByVal qn As String) As Worksheet
     Dim design As String, savedSql As String, viewSql As String, ws As Worksheet, why As String
-    Dim cols As Collection, groups As Collection, conds As Collection
+    Dim cols As Collection, groups As Collection, conds As Collection, joins As Collection
     design = LoadQueryDesign(cn, qn, savedSql)
     viewSql = ViewSqlText(cn, qn)
     If Len(design) > 0 And NormSql(savedSql) = NormSql(viewSql) Then
-        ParseQueryDesign design, cols, groups, conds
-        Set ws = CreateQuerySheet(qn, cols, groups, conds, savedSql)
+        ParseQueryDesign design, cols, groups, conds, joins
+        Set ws = CreateQuerySheet(qn, cols, groups, conds, savedSql, joins)
         With ws.Cells(QR_DBSQL_ROW, QG_COL0)
             .Value = "（DB に保存したときのデザインを戻しました）"
             .Font.Size = 8
@@ -968,7 +975,7 @@ Public Function BuildQuerySql(ByVal cn As Object, ByVal items As Collection, ByV
     Dim base As String, fromSql As String, sel As New Collection
     Dim grp As New Collection, ord As Collection, outNames As Object, outName As String
     Dim hasAgg As Boolean, e As String, errCount As Long
-    Dim c As Variant, byName As Object, whSql As String, hvSql As String
+    Dim c As Variant, byName As Object, whSql As String, hvSql As String, joinRows As Collection, choices As Object
 
     Set sources = New Collection
     errCount = errs.Count
@@ -1058,8 +1065,11 @@ NextItem:
 
     ' --- FROM（リレーションをたどって LEFT JOIN） ------------------------------
     base = neededOrder(1)
-    fromSql = BuildFrom(cn, base, neededOrder, errs)
+    Set joinRows = New Collection
+    If cd.Exists("joins") Then Set choices = cd("joins") Else Set choices = Nothing
+    fromSql = BuildFrom(cn, base, neededOrder, errs, choices, joinRows)
     If errs.Count > errCount Then Exit Function
+    If cd.Exists("ws") Then WriteJoinTable cd("ws"), joinRows     ' 使った結合を左下の［結合］に出す
 
     ' --- SELECT ----------------------------------------------------------------
     For Each part In parts
@@ -1265,19 +1275,26 @@ Public Function FindInfo(ByVal infos As Collection, ByVal colName As String) As 
 End Function
 
 ' base から、needed のテーブルへリレーションをたどって FROM 句を作る（幅優先＝いちばん近い道）
-Private Function BuildFrom(ByVal cn As Object, ByVal base As String, ByVal needed As Collection, ByRef errs As Collection) As String
-    Dim fks As Collection, fk As Variant, adj As Object, k As String
-    Dim visited As Object, parentOf As Object, onOf As Object, queue As New Collection, order As New Collection
+'   choices : ［結合］の表で選んである ON（テーブル名の小文字 → 「表.列 = 表.列」）。選んであれば、そのリレーションでつなぐ
+'   joinRows: ［結合］の表に書き出す行（Dictionary: table, parent, kind, label, cands, note）
+Private Function BuildFrom(ByVal cn As Object, ByVal base As String, ByVal needed As Collection, ByRef errs As Collection, _
+                           ByVal choices As Object, ByVal joinRows As Collection) As String
+    Dim fks As Collection, fk As Variant, adj As Object, lbl As String, onSql As String
+    Dim visited As Object, parentOf As Object, onOf As Object, labelOf As Object, queue As New Collection, order As New Collection
     Dim cur As String, e As Variant, other As String, t As Variant, include As Object, s As String, n As Long, x As String
+    Dim chosen As Object, notes As Object, k As Variant, walk As Object, ok As Boolean, again As Boolean
+    Dim placed As Object, seq As New Collection, progress As Boolean, it As Object, cands As Collection, found As Boolean
 
     Set fks = GetRelations(cn)          ' リレーションと、リンクのテーブルへの制約なしの参照
     Set adj = NewDict()
     For Each fk In fks
-        AddEdge adj, fk("fkTable"), fk("pkTable"), Q(fk("fkTable")) & "." & Q(fk("fkCol")) & " = " & Q(fk("pkTable")) & "." & Q(fk("pkCol"))
-        AddEdge adj, fk("pkTable"), fk("fkTable"), Q(fk("fkTable")) & "." & Q(fk("fkCol")) & " = " & Q(fk("pkTable")) & "." & Q(fk("pkCol"))
+        lbl = fk("fkTable") & "." & fk("fkCol") & " = " & fk("pkTable") & "." & fk("pkCol")
+        onSql = Q(fk("fkTable")) & "." & Q(fk("fkCol")) & " = " & Q(fk("pkTable")) & "." & Q(fk("pkCol"))
+        AddEdge adj, fk("fkTable"), fk("pkTable"), onSql, lbl
+        AddEdge adj, fk("pkTable"), fk("fkTable"), onSql, lbl
     Next
 
-    Set visited = NewDict(): Set parentOf = NewDict(): Set onOf = NewDict()
+    Set visited = NewDict(): Set parentOf = NewDict(): Set onOf = NewDict(): Set labelOf = NewDict()
     visited(base) = True
     queue.Add base
     Do While queue.Count > 0
@@ -1291,41 +1308,128 @@ Private Function BuildFrom(ByVal cn As Object, ByVal base As String, ByVal neede
                     visited(other) = True
                     parentOf(other) = cur
                     onOf(other) = e(1)
+                    labelOf(other) = e(2)
                     queue.Add other
                 End If
             Next
         End If
     Loop
 
-    Set include = NewDict()
+    ' ［結合］の表で選んであるつなぎ方（今もあるリレーションだけ）
+    Set chosen = NewDict(): Set notes = NewDict()
+    If Not choices Is Nothing Then
+        For Each t In order
+            k = LCase$(CStr(t))
+            If choices.Exists(k) And StrComp(CStr(t), base, vbTextCompare) <> 0 Then
+                found = False
+                For Each e In adj(CStr(t))
+                    If StrComp(e(2), choices(k), vbTextCompare) = 0 Then
+                        chosen(CStr(t)) = e
+                        found = True
+                        Exit For
+                    End If
+                Next
+                If Not found Then notes(CStr(t)) = "選んであった「" & choices(k) & "」は今はないので、自動に戻しました"
+            End If
+        Next
+    End If
+
     For Each t In needed
         If Not visited.Exists(t) Then
             errs.Add "テーブル「" & t & "」は「" & base & "」とリレーションでつながっていません（テーブルのシートの「参照先」でリレーションを作ってください）"
-        Else
-            x = t
-            Do While StrComp(x, base, vbTextCompare) <> 0
-                include(x) = True
-                x = parentOf(x)
-            Loop
         End If
     Next
     If errs.Count > 0 Then Exit Function
 
+    ' 要るテーブルから base までたどって、通るテーブルを集める。選んだつなぎ方で base に戻れない（輪になる）ときは、
+    ' その道の選択をやめて自動に戻し、はじめから集め直す
+    Do
+        again = False
+        Set include = NewDict()
+        For Each t In needed
+            Set walk = NewDict()
+            x = CStr(t)
+            ok = True
+            Do While StrComp(x, base, vbTextCompare) <> 0
+                If walk.Exists(x) Then ok = False: Exit Do
+                walk(x) = True
+                If chosen.Exists(x) Then x = chosen(x)(0) Else x = parentOf(x)
+            Loop
+            If Not ok Then
+                For Each k In walk.Keys
+                    If chosen.Exists(k) Then
+                        chosen.Remove k
+                        notes(k) = "選んだつなぎ方では「" & base & "」までたどれないので、自動に戻しました"
+                    End If
+                Next
+                again = True
+                Exit For
+            End If
+            For Each k In walk.Keys
+                include(k) = True
+            Next
+        Next
+    Loop While again
+
+    ' つなぐ相手が先に出てくる順に並べる
+    Set placed = NewDict()
+    placed(base) = True
+    Do
+        progress = False
+        For Each t In order
+            If include.Exists(t) And Not placed.Exists(t) Then
+                If chosen.Exists(t) Then x = chosen(t)(0) Else x = parentOf(t)
+                If placed.Exists(x) Then
+                    placed(t) = True
+                    seq.Add CStr(t)
+                    progress = True
+                End If
+            End If
+        Next
+    Loop While progress
+
     s = Q(base)
-    For Each t In order
-        If include.Exists(t) Then
-            If n > 0 Then s = "(" & s & ")"
-            s = s & " LEFT JOIN " & Q(CStr(t)) & " ON " & onOf(t)
-            n = n + 1
+    Set it = NewDict()
+    it("table") = base: it("parent") = JOIN_BASE: it("kind") = "": it("label") = "": it("note") = ""
+    Set it("cands") = New Collection
+    joinRows.Add it
+    For Each t In seq
+        If chosen.Exists(t) Then
+            x = chosen(t)(0): onSql = chosen(t)(1): lbl = chosen(t)(2)
+        Else
+            x = parentOf(t): onSql = onOf(t): lbl = labelOf(t)
         End If
+        If n > 0 Then s = "(" & s & ")"
+        s = s & " LEFT JOIN " & Q(CStr(t)) & " ON " & onSql
+        n = n + 1
+        ' 候補: このテーブルと、base からたどれるテーブルとのリレーション
+        Set cands = New Collection
+        For Each e In adj(CStr(t))
+            If visited.Exists(e(0)) Then cands.Add e(2)
+        Next
+        Set it = NewDict()
+        it("table") = CStr(t): it("parent") = x: it("kind") = "LEFT JOIN": it("label") = lbl
+        Set it("cands") = cands
+        If notes.Exists(CStr(t)) Then
+            it("note") = notes(CStr(t))
+        ElseIf cands.Count > 1 Then
+            it("note") = "候補 " & cands.Count & " 件（ON のセルで選べます）"
+        Else
+            it("note") = ""
+        End If
+        joinRows.Add it
     Next
     BuildFrom = s
 End Function
 
-Private Sub AddEdge(ByVal adj As Object, ByVal a As String, ByVal b As String, ByVal onSql As String)
+Private Sub AddEdge(ByVal adj As Object, ByVal a As String, ByVal b As String, ByVal onSql As String, ByVal lbl As String)
+    Dim e As Variant
     If StrComp(a, b, vbTextCompare) = 0 Then Exit Sub   ' 自分自身への参照は結合に使わない
     If Not adj.Exists(a) Then adj.Add a, New Collection
-    adj(a).Add Array(b, onSql)
+    For Each e In adj(a)
+        If StrComp(e(2), lbl, vbTextCompare) = 0 Then Exit Sub   ' 同じリレーションは 1 つだけ
+    Next
+    adj(a).Add Array(b, onSql, lbl)
 End Sub
 
 Public Function DateLiteral(ByVal d As Date) As String

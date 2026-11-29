@@ -4,6 +4,7 @@ Attribute VB_Name = "modTable"
 '
 '   上に列の定義（横向き。シートの 1 列が DB の 1 列）、下にレコード。
 '   定義を書き換えて［定義を反映］、データを書き換えて［データを保存］。
+'   列の順番は［列を左へ］［列を右へ］でシートの上で入れ替え、［定義を反映］で DB の順番も変える。
 '
 '   行:  1 テーブル名 / 2 ボタン / 3 案内 / 4 元の列名（非表示）
 '        5 データ型 / 6 サイズ / 7 主キー / 8 必須 / 9 インデックス / 10 既定値
@@ -362,6 +363,8 @@ Public Sub RenderTableSheet(ByVal cn As Object, ByVal ws As Worksheet, ByVal t A
     If canEdit Then
         x = PlaceButton(ws, "定義を反映", "Excess_ApplyTableDef", ws.Range("A2"), 88, x + 10, RGB(237, 125, 49))
         x = PlaceButton(ws, "列を追加", "Excess_AddTableColumn", ws.Range("A2"), 70, x, RGB(237, 125, 49))
+        x = PlaceButton(ws, "← 列を左へ", "Excess_MoveColumnLeft", ws.Range("A2"), 76, x, RGB(237, 125, 49))
+        x = PlaceButton(ws, "列を右へ →", "Excess_MoveColumnRight", ws.Range("A2"), 76, x, RGB(237, 125, 49))
     End If
     If CanDropTables() And Len(linkSrc) = 0 Then x = PlaceButton(ws, "列を削除", "Excess_DropTableColumn", ws.Range("A2"), 70, x, CLR_BUTTON_DANGER)
     x = PlaceButton(ws, IIf(folded, "定義をひらく", "定義をたたむ"), "Excess_ToggleTableDef", ws.Range("A2"), 88, x + 10, CLR_BUTTON_SUB)
@@ -762,6 +765,7 @@ Private Sub MarkDefCells(ByVal ws As Worksheet, ByVal rng As Range)
             PaintDefBase cell, Len(orig) > 0
         End If
     Next
+    If Not Intersect(rng, ws.Rows(TR_NAME)) Is Nothing Then PaintOrderMarks ws   ' 順番を変えた列の印は残す
 End Sub
 
 ' 定義の印をすべて消す（［定義を反映］で変更がなかったときなど）
@@ -984,6 +988,100 @@ Public Sub Excess_DropTableColumn()
         Exit Sub
     End If
     DropColumnCore ws, nm
+End Sub
+
+' 選んだ列を左右に動かす（シートの上だけ。［定義を反映］で DB の列の順番も変わる）
+Public Sub Excess_MoveColumnLeft()
+    MoveSelectedColumn -1
+End Sub
+
+Public Sub Excess_MoveColumnRight()
+    MoveSelectedColumn 1
+End Sub
+
+Private Sub MoveSelectedColumn(ByVal dirn As Long)
+    Dim ws As Worksheet
+    Set ws = ActiveTableSheet()
+    If ws Is Nothing Then Exit Sub
+    MoveColumnCore ws, ActiveCell.Column, dirn
+End Sub
+
+' シートの c 列（定義とレコード）を、隣の列と入れ替える。動かした先の列を返す（動かせなければ 0）
+Public Function MoveColumnCore(ByVal ws As Worksheet, ByVal c As Long, ByVal dirn As Long) As Long
+    Dim target As Long, lastC As Long, a As Long, nm As String, ev As Boolean
+    Dim lockMode As String, msg As String
+    If Denied(CanCreateTables(), "列の順番の変更") Then Exit Function
+    If RefuseLink(ws) Then Exit Function
+    If TableDataDirty(ws) Then
+        Notify "保存していないデータの変更があります（A 列に「変更」「追加」「削除」の印がある行）。" & vbCrLf & _
+               "先に［データを保存］するか、［再読込］で元に戻してから、列を動かしてください。", vbExclamation
+        Exit Function
+    End If
+    lastC = LastDefCol(ws)
+    If c < TC_FIRST Or c > lastC Then
+        Notify "動かす列のセルを選んでから押してください。", vbExclamation
+        Exit Function
+    End If
+    target = c + dirn
+    If target < TC_FIRST Or target > lastC Then
+        Notify "これ以上" & IIf(dirn < 0, "左", "右") & "へは動かせません。", vbExclamation
+        Exit Function
+    End If
+    nm = CStr(ws.Cells(TR_NAME, c).Value)
+    ev = Application.EnableEvents
+    Application.EnableEvents = False
+    lockMode = TableLockMode(ws)
+    If ws.ProtectContents Then ws.Unprotect
+    ' 右側の列を列ごと切り取って左側の列の前に入れる（書式・入力規則・列幅も一緒に動く）。
+    ' 4 行目から下だけを切り取ると 100 万行ぶんのセルを動かして遅いので、列ごと動かしてから
+    ' 1～3 行目（テーブル名・案内）だけ入れ替えて元に戻す
+    a = IIf(dirn < 0, target, c)
+    ws.Columns(a + 1).Cut
+    ws.Columns(a).Insert Shift:=xlToRight
+    ws.Range(ws.Cells(1, a + 1), ws.Cells(TR_ORIG - 1, a + 1)).Cut
+    ws.Cells(1, a).Insert Shift:=xlToRight
+    Application.CutCopyMode = False
+    If Len(lockMode) > 0 Then ProtectTableSheet ws
+    PaintOrderMarks ws
+    msg = UpdateTableLock(ws)
+    With ws.Cells(3, TC_FIRST)
+        .Value = "列「" & nm & "」を" & IIf(dirn < 0, "左", "右") & "へ動かしました。［定義を反映］を押すと DB の列の順番も変わります" & _
+                 IIf(TableDefDirty(ws), "（それまでレコードは変えられません）。", "。")
+        .Font.Color = RGB(192, 80, 0)
+    End With
+    ws.Activate
+    ws.Cells(TR_NAME, target).Select
+    Application.EnableEvents = ev
+    MoveColumnCore = target
+End Function
+
+' DB での順番と違う位置にある列の見出し（列名）を橙にする（同じ位置に戻ったら橙を消す）
+Private Sub PaintOrderMarks(ByVal ws As Worksheet)
+    Dim defs As Object, k As Variant, dbSeq As New Collection, sheetCols As New Collection, c As Long, lastC As Long
+    Dim present As Object, i As Long, orig As String, cell As Range
+    Set defs = RememberedDef(ws)
+    If defs Is Nothing Then Exit Sub
+    Set present = NewDict()
+    lastC = Application.WorksheetFunction.Max(LastDefCol(ws), LastDbCol(ws))
+    For c = TC_FIRST To lastC
+        orig = CStr(ws.Cells(TR_ORIG, c).Value)
+        If Len(orig) > 0 Then
+            If defs.Exists(orig) Then sheetCols.Add c: present(LCase$(orig)) = True
+        End If
+    Next
+    For Each k In defs.Keys
+        If present.Exists(LCase$(CStr(k))) Then dbSeq.Add CStr(k)
+    Next
+    For i = 1 To sheetCols.Count
+        c = sheetCols(i)
+        Set cell = ws.Cells(TR_NAME, c)
+        orig = CStr(ws.Cells(TR_ORIG, c).Value)
+        If StrComp(orig, dbSeq(i), vbTextCompare) <> 0 Then
+            cell.Interior.Color = CLR_CHANGED
+        ElseIf CStr(cell.Value) = DefCellText(defs(orig), TR_NAME) Then
+            PaintDefBase cell, True
+        End If
+    Next
 End Sub
 
 Public Sub Excess_ToggleTableDef()
@@ -1215,7 +1313,7 @@ Private Function PlanData(ByVal cn As Object, ByVal ws As Worksheet, ByVal t As 
                 plan.Add it
             End If
         ElseIf key = NO_KEY Then
-            If st = ST_CHANGED Then AddErr errs, ws, r, TC_STATUS, "主キーのないテーブルなので、読み込んだ行は変えられません", highlight
+            If st = ST_CHANGED Then AddErr errs, ws, r, TC_STATUS, "主キーのないテーブルなので、読み込んだ行は変えられません（［再読込］してから、主キーにする列の「主キー」に○を付けて［定義を反映］すると、変えられるようになります）", highlight
         ElseIf Not dbRows.Exists(key) Then
             AddErr errs, ws, r, TC_STATUS, "DB にこのデータがありません（ほかで削除されたかもしれません。［再読込］してください）", highlight
         Else
@@ -1250,7 +1348,13 @@ Private Function IsRequiredInfo(ByVal info As Object) As Boolean
 End Function
 
 Private Sub AddErr(ByVal errs As Collection, ByVal ws As Worksheet, ByVal r As Long, ByVal c As Long, ByVal msg As String, ByVal highlight As Boolean)
-    If errs.Count < MAX_ERRORS Then errs.Add ws.Cells(r, c).Address(False, False) & "（" & CStr(ws.Cells(TR_NAME, c).Value) & "）: " & msg
+    If errs.Count < MAX_ERRORS Then
+        If c < TC_FIRST Then
+            errs.Add r & " 行目: " & msg          ' 行そのものの問題（A 列の見出しは列名ではない）
+        Else
+            errs.Add ws.Cells(r, c).Address(False, False) & "（" & CStr(ws.Cells(TR_NAME, c).Value) & "）: " & msg
+        End If
+    End If
     If highlight Then ws.Cells(r, c).Interior.Color = CLR_ERROR
 End Sub
 
@@ -1465,7 +1569,7 @@ End Function
 ' DB の定義とシートの定義を比べて、変えることをまとめる
 Private Function PlanDef(ByVal dbCols As Collection, ByVal cols As Collection, ByRef errs As Collection) As Object
     Dim plan As Object, byOrig As Object, seen As Object, col As Variant, d As Object, dc As Variant
-    Dim pkOld As String, pkNew As String
+    Dim pkOld As String, pkNew As String, i As Long, addedSeen As Boolean
 
     Set plan = NewDict()
     plan.Add "added", New Collection
@@ -1476,6 +1580,8 @@ Private Function PlanDef(ByVal dbCols As Collection, ByVal cols As Collection, B
     plan.Add "defChg", New Collection
     plan.Add "descChg", NewDict()
     plan("rebuild") = False
+    plan("reorder") = False
+    Set plan("order") = cols
     plan("any") = False
     Set PlanDef = plan
 
@@ -1521,10 +1627,23 @@ Private Function PlanDef(ByVal dbCols As Collection, ByVal cols As Collection, B
             errs.Add "列「" & dc("name") & "」がシートにありません。列を消すときは［列を削除］を使ってください（［再読込］で元に戻せます）"
         End If
     Next
+    ' 列の順番: 今ある列の並びが DB と違うか、足す列が今ある列より左にあれば、順番を変える
+    i = 0: addedSeen = False
+    For Each col In cols
+        If Len(col("orig")) = 0 Then
+            addedSeen = True
+        ElseIf byOrig.Exists(col("orig")) Then
+            i = i + 1
+            If addedSeen Then plan("reorder") = True
+            If i <= dbCols.Count Then
+                If StrComp(dbCols(i)("name"), col("orig"), vbTextCompare) <> 0 Then plan("reorder") = True
+            End If
+        End If
+    Next
     If pkOld <> pkNew Then plan("rebuild") = True
     If plan("renamed").Count > 0 Or plan("typeChg").Count > 0 Then plan("rebuild") = True
     plan("any") = plan("rebuild") Or plan("added").Count > 0 Or plan("reqOn").Count > 0 Or plan("reqOff").Count > 0 _
-                  Or plan("defChg").Count > 0 Or plan("descChg").Count > 0
+                  Or plan("defChg").Count > 0 Or plan("descChg").Count > 0 Or plan("reorder")
 End Function
 
 Public Function ApplyTableDefCore(ByVal ws As Worksheet) As Boolean
@@ -1593,6 +1712,7 @@ Public Function ApplyTableDefCore(ByVal ws As Worksheet) As Boolean
         If plan("added").Count > 0 Then msg = msg & vbCrLf & "足した列: " & plan("added").Count
         If plan("renamed").Count > 0 Then msg = msg & vbCrLf & "名前を変えた列: " & plan("renamed").Count
         If plan("typeChg").Count > 0 Then msg = msg & vbCrLf & "型を変えた列: " & plan("typeChg").Count
+        If plan("reorder") Then msg = msg & vbCrLf & "列の順番を変えました"
     End If
     If warnings.Count > 0 Then msg = msg & vbCrLf & vbCrLf & "注意:" & vbCrLf & JoinCollection(warnings, vbCrLf, 10)
     WriteLog "定義変更", t & ": " & Replace(msg, vbCrLf, " / ")
@@ -1732,7 +1852,7 @@ End Sub
 
 ' 列の名前・型・必須・既定値・追加。最初のエラーで止めて理由を返す
 Private Function ApplyColumnChanges(ByVal cn As Object, ByVal t As String, ByVal plan As Object) As String
-    Dim cat As Object, r As Variant, col As Variant, stepName As String, cs As String, dbe As Object, db As Object
+    Dim cat As Object, r As Variant, col As Variant, stepName As String, cs As String, dbe As Object, db As Object, i As Long
     On Error GoTo Fail
     If plan("renamed").Count > 0 Then
         Set cat = CreateObject("ADOX.Catalog")
@@ -1779,6 +1899,24 @@ Private Function ApplyColumnChanges(ByVal cn As Object, ByVal t As String, ByVal
         db.Close
         Set db = Nothing: Set dbe = Nothing
         cn.Open cs
+    End If
+    ' 列の順番も SQL では変えられないので DAO で（シートの並びのとおりに 1, 2, 3 … を振る）
+    If plan("reorder") Then
+        stepName = "列の順番"
+        cs = cn.ConnectionString
+        cn.Close
+        Set dbe = CreateObject("DAO.DBEngine.120")
+        Set db = dbe.OpenDatabase(GetDbPath())
+        i = 0
+        For Each col In plan("order")
+            i = i + 1
+            stepName = "列「" & col("name") & "」の順番"
+            db.TableDefs(t).Fields(col("name")).OrdinalPosition = i
+        Next
+        db.Close
+        Set db = Nothing: Set dbe = Nothing
+        cn.Open cs
+        WriteLog "列の順番", t
     End If
     Exit Function
 Fail:
