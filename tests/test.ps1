@@ -108,6 +108,15 @@ try {
         $cn.Open("Provider=Microsoft.ACE.OLEDB.12.0;Data Source=$db")
         $null = $cn.Execute($sql); $cn.Close()
     }
+    # 別のプロセス（このスクリプト）から作ったクエリは、すぐには Excel の側から見えないことがある。
+    # Excel の側で読んだ SQL が $like に合うまで待つ（最大 15 秒）
+    function WaitView($qn, $like) {
+        for ($i = 0; $i -lt 60; $i++) {
+            if ([string](F 'FormTest_ViewSql' $qn) -like $like) { return }
+            Start-Sleep -Milliseconds 250
+        }
+        Write-Host "  （$qn が Excel の側から見えるまで待ちきれませんでした）"
+    }
     function Fks {
         $cn = New-Object -ComObject ADODB.Connection
         $cn.Open("Provider=Microsoft.ACE.OLEDB.12.0;Data Source=$db")
@@ -538,6 +547,7 @@ try {
     Check '保存したときのデザインを戻す' ($q1.Range('I6').Text -eq '注文.注文ID' -and $q1.Range('I9').Text -eq '降順' -and $q1.Range('O6').Text -eq '[商品].[単価]*[注文].[数量]' -and $q1.Range('O7').Text -eq '金額' -and $q1.Range('I13').Text -like '*デザインを戻しました*' -and $q1.Range('O14').Text -eq '金額') "$($q1.Range('I6').Text) $($q1.Range('O7').Text) $($q1.Range('I13').Text)"
     Check 'デザインの覚え書きは一覧に出さない' ((NavRow 2 'USysExcessQueries') -eq 0)
     Exec "CREATE VIEW 手作り AS SELECT 顧客名 FROM 顧客"
+    WaitView '手作り' '*顧客名*'
     $null = F 'OpenQueryNamed' '手作り'
     $qh = Sh 'Q_手作り'
     Check 'デザインのないクエリは SQL を見せる' ((Msg) -eq '手作り: 2 件' -and $qh.Range('I6').Text -eq '' -and $qh.Range('A4').Text -like '*Excess のデザインがありません*' -and $qh.Range('H13').Text -eq 'DB の SQL' -and $qh.Range('I13').Text -like '*SELECT*顧客名*FROM*顧客*') "$(Msg) / $($qh.Range('I13').Text)"
@@ -547,6 +557,7 @@ try {
     # 1 セルに入らない（32,767 字を超える）SQL
     $items = 1..3500 | ForEach-Object { "'kk" + $_.ToString('0000000') + "'" }
     Exec ("CREATE VIEW 長いSQL AS SELECT 顧客名 FROM 顧客 WHERE 顧客名 NOT IN (" + ($items -join ', ') + ")")
+    WaitView '長いSQL' '*kk0003500*'
     $null = F 'OpenQueryNamed' '長いSQL'
     $ql = Sh 'Q_長いSQL'
     Check '長い SQL のクエリを開く（13 行目は頭だけ）' ((Msg) -eq '長いSQL: 2 件' -and $ql.Range('I13').Text -like '*全文は［SQLを見る］*' -and $ql.Range('I13').Text.Length -lt 1000) "$(Msg) / $($ql.Range('I13').Text.Length)"
@@ -564,6 +575,7 @@ try {
     $null = F 'DeleteQueryCore' '顧客別の数量'
     Exec "DROP VIEW 顧客別の数量"
     Exec "CREATE VIEW 顧客別の数量 AS SELECT 顧客ID FROM 顧客"
+    WaitView '顧客別の数量' 'SELECT 顧客ID*FROM 顧客*'
     $null = F 'OpenQueryNamed' '顧客別の数量'
     $qk = Sh 'Q_顧客別の数量'
     Check 'あとで SQL が変わったクエリはデザインを戻さない' ((Msg) -eq '顧客別の数量: 2 件' -and $qk.Range('I6').Text -eq '' -and $qk.Range('A4').Text -like '*SQL が変わっている*' -and $qk.Range('I13').Text -like '*顧客ID*') "$(Msg) / $($qk.Range('A4').Text)"

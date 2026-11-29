@@ -2,7 +2,7 @@ Attribute VB_Name = "modFormTest"
 '==============================================================================
 ' Excess - 自動テスト用（いちばん上に開いているフォームを操作する）
 '
-'   テスト（tests	est.ps1）は画面の操作もダブルクリックも、このモジュールの手続きを
+'   テスト（tests/test.ps1）は画面の操作もダブルクリックも、このモジュールの手続きを
 '   Application.Run で呼ぶ。modRecordForm の手続きを Excel の外から Run で直接呼ぶと、
 '   シートを足したり消したりした後に、VBA が手続きの入口の古い番地へ飛んで Excel が落ちることがある
 '   （ここから VBA の中で呼べば落ちない）
@@ -145,3 +145,14 @@ Public Sub FormTest_Open(ByVal t As String, ByVal k As String)
 EH:
     g_LastMessage = "テストエラー: " & Err.Description
 End Sub
+
+' DB に保存されたクエリの SQL を、Excel の側の接続で読む（ないときは空）。
+' テストが別のプロセスから作ったクエリは、すぐには Excel の側から見えないことがあるので、見えるまで待つのに使う
+Public Function FormTest_ViewSql(ByVal qn As String) As String
+    Dim cn As Object
+    On Error GoTo EH
+    Set cn = OpenConn()
+    FormTest_ViewSql = ViewSqlText(cn, qn)
+EH:
+    CloseConn cn
+End Function
