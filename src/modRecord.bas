@@ -37,7 +37,7 @@ Public Function GetTableMeta(ByVal cn As Object, ByVal t As String) As Object
     Set m("byName") = byName
     Set m("pkInfo") = byName(m("pk"))
     Set parents = NewDict()
-    For Each fk In GetForeignKeys(cn)
+    For Each fk In GetRelations(cn)
         If StrComp(fk("fkTable"), t, vbTextCompare) = 0 Then Set parents(fk("fkCol")) = fk
         If StrComp(fk("pkTable"), t, vbTextCompare) = 0 Then children.Add fk
     Next
@@ -72,23 +72,37 @@ End Function
 ' 参照先の候補（「キー : 表示」の Collection）。map にはキー文字 → 候補の文字を入れる
 '------------------------------------------------------------------------------
 Public Function LookupItems(ByVal cn As Object, ByVal t As String, ByRef map As Object) As Collection
-    Dim c As New Collection, infos As Collection, pks As Collection, pk As String, disp As String
+    Dim pks As Collection
+    Set pks = GetPrimaryKeyCols(cn, t)
+    If pks.Count <> 1 Then
+        Set map = NewDict()
+        Set LookupItems = New Collection
+        Exit Function
+    End If
+    Set LookupItems = LookupItemsBy(cn, t, pks(1), map)
+End Function
+
+' 列 keyCol の値を「キー : 表示」にした候補（主キーでない、一意のインデックスの列でもよい）
+Public Function LookupItemsBy(ByVal cn As Object, ByVal t As String, ByVal keyCol As String, ByRef map As Object) As Collection
+    Dim c As New Collection, infos As Collection, info As Variant, disp As String, ord As String
     Dim rs As Object, s As String, sql As String
     Set map = NewDict()
-    Set LookupItems = c
-    Set pks = GetPrimaryKeyCols(cn, t)
-    If pks.Count <> 1 Then Exit Function
-    pk = pks(1)
+    Set LookupItemsBy = c
     Set infos = GetColumnInfos(cn, t)
-    disp = DisplayColumn(infos, pk)
-    sql = "SELECT TOP " & LOOKUP_MAX & " " & Q(pk)
-    If disp <> pk Then sql = sql & ", " & Q(disp)
-    sql = sql & " FROM " & Q(t) & " ORDER BY " & Q(OrderColumn(infos, pk))
-    If OrderColumn(infos, pk) <> pk Then sql = sql & ", " & Q(pk)
+    For Each info In infos
+        If StrComp(info("name"), keyCol, vbTextCompare) = 0 Then keyCol = info("name")
+    Next
+    disp = DisplayColumn(infos, keyCol)
+    If StrComp(disp, keyCol, vbTextCompare) = 0 Then disp = keyCol
+    ord = OrderColumn(infos, keyCol)
+    sql = "SELECT TOP " & LOOKUP_MAX & " " & Q(keyCol)
+    If disp <> keyCol Then sql = sql & ", " & Q(disp)
+    sql = sql & " FROM " & Q(t) & " WHERE " & Q(keyCol) & " IS NOT NULL ORDER BY " & Q(ord)
+    If ord <> keyCol Then sql = sql & ", " & Q(keyCol)
     Set rs = cn.Execute(sql)
     Do Until rs.EOF
         s = KeyText(rs.Fields(0).Value)
-        If disp <> pk Then
+        If disp <> keyCol Then
             If Not IsNull(rs.Fields(1).Value) Then s = s & LIST_SEP & rs.Fields(1).Value
         End If
         c.Add s
@@ -276,7 +290,7 @@ Public Function ChildRowsArray(ByVal cn As Object, ByVal childTable As String, B
     Set pks = GetPrimaryKeyCols(cn, childTable)
     If pks.Count = 1 Then cpk = pks(1)
     Set parents = NewDict()
-    For Each fk In GetForeignKeys(cn)
+    For Each fk In GetRelations(cn)
         If StrComp(fk("fkTable"), childTable, vbTextCompare) = 0 And StrComp(fk("fkCol"), fkCol, vbTextCompare) <> 0 Then
             parents(fk("fkCol")) = fk("pkTable")
         End If

@@ -1,4 +1,16 @@
-' Excess: double-click a row of a list sheet to open its record form.
+' Excess: double-click to open tables, queries and record forms; mark edited rows on table sheets.
+Private Sub Workbook_Open()
+    Excess_OnOpen
+End Sub
+
 Private Sub Workbook_SheetBeforeDoubleClick(ByVal Sh As Object, ByVal Target As Range, Cancel As Boolean)
     If Excess_OnDoubleClick(Sh, Target) Then Cancel = True
+End Sub
+
+Private Sub Workbook_SheetChange(ByVal Sh As Object, ByVal Target As Range)
+    Excess_OnSheetChange Sh, Target
+End Sub
+
+Private Sub Workbook_SheetSelectionChange(ByVal Sh As Object, ByVal Target As Range)
+    Excess_OnSelectionChange Sh, Target
 End Sub

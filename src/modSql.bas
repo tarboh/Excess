@@ -31,13 +31,101 @@ EH:
     Notify "SQL の実行でエラーが起きました。" & vbCrLf & ehMsg, vbExclamation
 End Sub
 
-Private Sub RunSqlCore(ByVal cn As Object, ByVal ws As Worksheet)
-    Dim sql As String, head As String, rs As Object, n As Long, nR As Long
-
+' B4 の SQL（前後の空白・改行・最後の ; を除く）
+Private Function SheetSql(ByVal ws As Worksheet) As String
+    Dim sql As String
     sql = Trim$(CStr(ws.Range(SQL_TEXT_CELL).Value))
     Do While Right$(sql, 1) = ";" Or Right$(sql, 1) = vbLf Or Right$(sql, 1) = vbCr
         sql = Trim$(Left$(sql, Len(sql) - 1))
     Loop
+    SheetSql = sql
+End Function
+
+'------------------------------------------------------------------------------
+' B4 の SELECT 文を、DB のクエリとして保存する（Access のクエリとして残る）
+'   デザインはないので、一覧から開くと DB の SQL をそのまま実行する
+'------------------------------------------------------------------------------
+Public Sub Excess_SaveSqlToDb()
+    Dim qn As String
+    If Denied(CanCreateTables(), "クエリの DB への保存") Then Exit Sub
+    If Not RequireDb() Then Exit Sub
+    If Len(SheetSql(GetSheet(SH_SQL))) = 0 Then Notify "SQL を " & SQL_TEXT_CELL & " セルに書いてください。", vbExclamation: Exit Sub
+    qn = AskName("DB に保存するクエリの名前を入れてください。" & vbCrLf & "（同じ名前のクエリが DB にあれば上書きします）")
+    If Len(qn) > 0 Then SaveSqlToDbCore qn
+End Sub
+
+Public Function SaveSqlToDbCore(ByVal qn As String) As Boolean
+    Dim cn As Object, ws As Worksheet, sql As String, p As String, rs As Object, v As Variant, exists As Boolean
+    On Error GoTo EH
+    If Denied(CanCreateTables(), "クエリの DB への保存") Then Exit Function
+    If Not RequireDb() Then Exit Function
+    Set ws = GetSheet(SH_SQL)
+    sql = SheetSql(ws)
+    If Len(sql) = 0 Then Notify "SQL を " & SQL_TEXT_CELL & " セルに書いてください。", vbExclamation: Exit Function
+    If Not IsReadOnlySql(sql) Then
+        Notify "DB のクエリとして保存できるのは SELECT 文だけです（SELECT ... INTO も不可）。", vbExclamation
+        Exit Function
+    End If
+    p = NameProblem(qn)
+    If Len(p) > 0 Then Notify "クエリ名: " & p, vbExclamation: Exit Function
+    If Not FindQuerySheet(qn) Is Nothing Then
+        Notify "ブックに同じ名前のクエリのシート（" & FindQuerySheet(qn).Name & "）があります。別の名前にしてください。", vbExclamation
+        Exit Function
+    End If
+    BeginBusy
+    Set cn = OpenConn()
+    If TableExists(cn, qn) Then
+        CloseConn cn
+        EndBusy
+        Notify "DB に同じ名前のテーブル「" & qn & "」があるので保存できません。", vbExclamation
+        Exit Function
+    End If
+    ' 先に試しに実行して、通る SQL だけを保存する
+    Set rs = CreateObject("ADODB.Recordset")
+    On Error Resume Next
+    rs.Open sql, cn, adOpenForwardOnly, adLockReadOnly, adCmdText
+    If Err.Number <> 0 Then
+        p = Err.Description
+        On Error GoTo 0
+        CloseConn cn
+        EndBusy
+        ws.Range(SQL_STATUS_CELL).Value = "エラー: " & p
+        ws.Range(SQL_STATUS_CELL).Font.Color = RGB(192, 0, 0)
+        Notify "SQL を実行できなかったので、保存していません。" & vbCrLf & p, vbExclamation
+        Exit Function
+    End If
+    rs.Close
+    On Error GoTo EH
+    For Each v In GetViewNames(cn)
+        If StrComp(v, qn, vbTextCompare) = 0 Then exists = True: qn = v
+    Next
+    If exists Then
+        EndBusy
+        If Ask("DB にはもうクエリ「" & qn & "」があります。上書きしますか？", vbOKCancel Or vbDefaultButton2, vbOK) <> vbOK Then CloseConn cn: Exit Function
+        BeginBusy
+    End If
+    PutDbQuery cn, qn, sql
+    DeleteQueryDesign cn, qn          ' 前にデザインごと保存していても、今の中身は SQL だけ
+    WriteLog "クエリ保存", qn & "（SQL シート）: " & sql
+    RefreshNavIfShown cn
+    CloseConn cn
+    EndBusy
+    ws.Range(SQL_STATUS_CELL).Value = "クエリ「" & qn & "」として DB に保存しました（" & Format$(Now, "hh:nn:ss") & "）"
+    ws.Range(SQL_STATUS_CELL).Font.Color = RGB(0, 97, 0)
+    Notify "クエリ「" & qn & "」を DB に保存しました。一覧から開けます。Access で開くと、同じ名前のクエリとして使えます。"
+    SaveSqlToDbCore = True
+    Exit Function
+EH:
+    Dim ehMsg As String: ehMsg = Err.Description
+    EndBusy
+    CloseConn cn
+    Notify "クエリを保存できませんでした。" & vbCrLf & ehMsg, vbExclamation
+End Function
+
+Private Sub RunSqlCore(ByVal cn As Object, ByVal ws As Worksheet)
+    Dim sql As String, head As String, rs As Object, n As Long, nR As Long
+
+    sql = SheetSql(ws)
     If Len(sql) = 0 Then Notify "SQL を " & SQL_TEXT_CELL & " セルに書いてください。", vbExclamation: Exit Sub
 
     If Not CanRunAnySql() Then
@@ -57,7 +145,7 @@ Private Sub RunSqlCore(ByVal cn As Object, ByVal ws As Worksheet)
         WriteLog "SQL", sql
         If rs.State <> adStateOpen Then
             ws.Range(SQL_STATUS_CELL).Value = "実行しました（" & Format$(Now, "hh:nn:ss") & "）"
-            RefreshTableListCore cn
+            RefreshNavIfShown cn
             Exit Sub
         End If
         nR = WriteRecordset(rs, ws, SQL_RESULT_ROW, SQL_MAX_ROWS)
@@ -67,7 +155,7 @@ Private Sub RunSqlCore(ByVal cn As Object, ByVal ws As Worksheet)
     Else
         ExecSql cn, sql, n
         ws.Range(SQL_STATUS_CELL).Value = "実行しました。対象 " & n & " 件（" & Format$(Now, "hh:nn:ss") & "）"
-        RefreshTableListCore cn
+        RefreshNavIfShown cn
     End If
 End Sub
 

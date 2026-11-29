@@ -84,27 +84,31 @@ Public Sub PopForm(ByVal ctl As Object)
 End Sub
 
 '------------------------------------------------------------------------------
-' 一覧（クエリの結果シート・入力シート）のダブルクリック
-'   その行のデータの画面を開いたら True（ThisWorkbook のイベントから呼ぶ）
-'   画面レイアウト（L_ シート）があるテーブルだけが対象
+' シートのダブルクリック（ThisWorkbook のイベントから呼ぶ）。処理したら True
+'   一覧        : テーブル・クエリを開く
+'   クエリの結果 : その行のデータの画面を開く（画面レイアウトのあるテーブルだけ）
+'   テーブル     : 主キーの列なら、その行の画面を開く（画面レイアウトがあるときだけ）
 '------------------------------------------------------------------------------
 Public Function Excess_OnDoubleClick(ByVal Sh As Object, ByVal Target As Range) As Boolean
     Dim ws As Worksheet, cn As Object, t As String, kt As String, c As Long, lastCol As Long
-    Dim cands As New Collection, src As String, x As Variant, pk As String, pks As Collection, done As Object
+    Dim cands As New Collection, src As String, x As Variant, pks As Collection, done As Object
     On Error GoTo EH
     If TypeName(Sh) <> "Worksheet" Then Exit Function
     If Target.Cells.Count <> 1 Then Exit Function
     Set ws = Sh
 
-    If IsQuerySheet(ws) Then
+    If ws.Name = SH_NAV Then
+        Excess_OnDoubleClick = NavOnDoubleClick(ws, Target)
+        Exit Function
+    ElseIf IsQuerySheet(ws) Then
         If Target.Row < QR_FIRST_ROW Then Exit Function
         lastCol = ws.Cells(QR_HEAD_ROW, ws.Columns.Count).End(xlToLeft).Column
-        If Target.Column > lastCol Then Exit Function
-        If Application.WorksheetFunction.CountA(ws.Range(ws.Cells(Target.Row, 1), ws.Cells(Target.Row, lastCol))) = 0 Then Exit Function
+        If Target.Column > lastCol Or Target.Column < QR_COL0 Then Exit Function
+        If Application.WorksheetFunction.CountA(ws.Range(ws.Cells(Target.Row, QR_COL0), ws.Cells(Target.Row, lastCol))) = 0 Then Exit Function
         ' クリックした列のテーブルを優先し、なければ左の列から順に
         src = CStr(ws.Cells(QR_SRC_ROW, Target.Column).Value)
         If InStr(src, ".") > 0 Then cands.Add Left$(src, InStr(src, ".") - 1)
-        For c = 1 To lastCol
+        For c = QR_COL0 To lastCol
             src = CStr(ws.Cells(QR_SRC_ROW, c).Value)
             If InStr(src, ".") > 0 Then cands.Add Left$(src, InStr(src, ".") - 1)
         Next
@@ -119,7 +123,7 @@ Public Function Excess_OnDoubleClick(ByVal Sh As Object, ByVal Target As Range) 
                     End If
                     Set pks = GetPrimaryKeyCols(cn, CStr(x))
                     If pks.Count = 1 Then
-                        For c = 1 To lastCol
+                        For c = QR_COL0 To lastCol
                             If StrComp(CStr(ws.Cells(QR_SRC_ROW, c).Value), x & "." & pks(1), vbTextCompare) = 0 Then
                                 kt = KeyText(ws.Cells(Target.Row, c).Value)
                                 If Len(kt) > 0 Then t = CStr(x)
@@ -131,20 +135,14 @@ Public Function Excess_OnDoubleClick(ByVal Sh As Object, ByVal Target As Range) 
                 End If
             End If
         Next
-    ElseIf IsDataSheet(ws) Then
-        If Target.Row < DATA_FIRST_ROW Then Exit Function
-        t = CStr(ws.Range("B1").Value)
+    ElseIf IsTableSheet(ws) Then
+        ' テーブルのシートは編集もするので、主キーの列のダブルクリックだけ
+        If Target.Row < TR_FIRST Or Target.Column < TC_FIRST Then Exit Function
+        t = SheetTableName(ws)
         If GetSheet(LayoutSheetName(t)) Is Nothing Then Exit Function
-        If Len(GetDbPath()) = 0 Or Not FileExists(GetDbPath()) Then Exit Function
-        Set cn = OpenConn()
-        Set pks = GetPrimaryKeyCols(cn, t)
-        If pks.Count <> 1 Then t = ""
-        ' 入力シートは編集もするので、主キーの列のダブルクリックだけ
-        If Len(t) > 0 Then
-            If StrComp(CStr(ws.Cells(DATA_HEAD_ROW, Target.Column).Value), pks(1), vbTextCompare) <> 0 Then t = ""
-        End If
-        If Len(t) > 0 Then kt = KeyText(Target.Value)
-        If Len(kt) = 0 Then t = ""
+        If Not IsFlag(ws.Cells(TR_PK, Target.Column).Value) Then Exit Function
+        kt = CStr(ws.Cells(Target.Row, TC_KEY).Value)
+        If Len(kt) = 0 Or kt = "-" Or InStr(kt, vbTab) > 0 Then Exit Function
     Else
         Exit Function
     End If
@@ -156,7 +154,7 @@ Public Function Excess_OnDoubleClick(ByVal Sh As Object, ByVal Target As Range) 
 EH:
     Dim ehMsg As String: ehMsg = Err.Description
     CloseConn cn
-    Notify "画面を開けませんでした。" & vbCrLf & ehMsg, vbExclamation
+    Notify "開けませんでした。" & vbCrLf & ehMsg, vbExclamation
 End Function
 
 '==============================================================================

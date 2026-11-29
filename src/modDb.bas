@@ -5,6 +5,7 @@ Attribute VB_Name = "modDb"
 Option Explicit
 
 Private Const PROVIDERS As String = "Microsoft.ACE.OLEDB.12.0,Microsoft.ACE.OLEDB.16.0"
+Public Const SOFTREF_TABLE As String = "USysExcessRefs"   ' 制約なしの参照（リンクのテーブルへの参照）を覚えておくテーブル
 
 '------------------------------------------------------------------------------
 ' DB ファイルのパス（メニューシートのセル）
@@ -37,7 +38,7 @@ Public Function RequireDb() As Boolean
     p = GetDbPath()
     If Len(p) = 0 Then
         Notify "DB ファイルが選ばれていません。" & vbCrLf & _
-               "「メニュー」シートで［新規DB作成］か［既存DBを選択］をしてください。", vbExclamation
+               "「DB」シートで［既存DBを開く］か［新規DBを作成］をしてください。", vbExclamation
         Exit Function
     End If
     If Not FileExists(p) Then
@@ -110,20 +111,24 @@ End Sub
 '------------------------------------------------------------------------------
 ' スキーマ
 '------------------------------------------------------------------------------
-Public Function GetTableNames(ByVal cn As Object) As Collection
-    Dim rs As Object, c As New Collection, names() As String, n As Long, i As Long, j As Long, t As String
-    Set rs = cn.OpenSchema(adSchemaTables, Array(Empty, Empty, Empty, "TABLE"))
+' テーブルの名前（名前順）。includeLinks のときはリンクのテーブルも入れる
+'   MSys（Access のシステム用）と USys（Excess の覚え書き用）は除く
+Public Function GetTableNames(ByVal cn As Object, Optional ByVal includeLinks As Boolean = True) As Collection
+    Dim rs As Object, c As New Collection, names() As String, n As Long, i As Long, j As Long, t As String, kind As Variant
     ReDim names(0 To 0)
-    Do Until rs.EOF
-        t = rs.Fields("TABLE_NAME").Value
-        If Left$(t, 4) <> "MSys" And Left$(t, 1) <> "~" Then
-            ReDim Preserve names(0 To n)
-            names(n) = t
-            n = n + 1
-        End If
-        rs.MoveNext
-    Loop
-    rs.Close
+    For Each kind In IIf(includeLinks, Array("TABLE", "LINK"), Array("TABLE"))
+        Set rs = cn.OpenSchema(adSchemaTables, Array(Empty, Empty, Empty, kind))
+        Do Until rs.EOF
+            t = rs.Fields("TABLE_NAME").Value
+            If Left$(t, 4) <> "MSys" And Left$(t, 4) <> "USys" And Left$(t, 1) <> "~" Then
+                ReDim Preserve names(0 To n)
+                names(n) = t
+                n = n + 1
+            End If
+            rs.MoveNext
+        Loop
+        rs.Close
+    Next
     ' 名前順に並べる
     For i = 0 To n - 2
         For j = i + 1 To n - 1
@@ -136,6 +141,56 @@ Public Function GetTableNames(ByVal cn As Object) As Collection
         c.Add names(i)
     Next
     Set GetTableNames = c
+End Function
+
+' DB に保存されたクエリ（ビュー）の名前
+Public Function GetViewNames(ByVal cn As Object) As Collection
+    Dim rs As Object, c As New Collection, t As String
+    Set rs = cn.OpenSchema(adSchemaTables, Array(Empty, Empty, Empty, "VIEW"))
+    Do Until rs.EOF
+        t = rs.Fields("TABLE_NAME").Value
+        If Left$(t, 4) <> "MSys" And Left$(t, 1) <> "~" Then c.Add t
+        rs.MoveNext
+    Loop
+    rs.Close
+    Set GetViewNames = c
+End Function
+
+' DB に保存されたクエリの SQL（読めなければ空）
+Public Function ViewSqlText(ByVal cn As Object, ByVal qn As String) As String
+    Dim cat As Object
+    Set cat = CreateObject("ADOX.Catalog")
+    Set cat.ActiveConnection = cn
+    On Error Resume Next
+    ViewSqlText = CStr(cat.Views(qn).Command.CommandText)
+    If Err.Number <> 0 Then
+        Err.Clear
+        ViewSqlText = CStr(cat.Procedures(qn).Command.CommandText)
+    End If
+    On Error GoTo 0
+End Function
+
+' テーブルのインデックス。各要素は Dictionary: name, primary, unique, cols（列名の Collection）
+Public Function GetIndexes(ByVal cn As Object, ByVal tableName As String) As Collection
+    Dim rs As Object, byName As Object, d As Object, c As New Collection, k As Variant
+    Set byName = NewDict()
+    Set rs = cn.OpenSchema(adSchemaIndexes, Array(Empty, Empty, Empty, Empty, tableName))
+    Do Until rs.EOF
+        k = CStr(rs.Fields("INDEX_NAME").Value)
+        If Not byName.Exists(k) Then
+            Set d = NewDict()
+            d("name") = k
+            d("primary") = CBool(rs.Fields("PRIMARY_KEY").Value)
+            d("unique") = CBool(rs.Fields("UNIQUE").Value)
+            Set d("cols") = New Collection
+            Set byName(k) = d
+            c.Add d
+        End If
+        byName(k)("cols").Add CStr(rs.Fields("COLUMN_NAME").Value)
+        rs.MoveNext
+    Loop
+    rs.Close
+    Set GetIndexes = c
 End Function
 
 Public Function TableExists(ByVal cn As Object, ByVal tableName As String) As Boolean
@@ -236,6 +291,141 @@ Public Function GetForeignKeys(ByVal cn As Object) As Collection
     rs.Close
     Set GetForeignKeys = c
 End Function
+
+'------------------------------------------------------------------------------
+' リンクのテーブル（別の accdb / mdb のテーブルへのリンク）
+'   データはリンク先にあり、読み書きはできるが、列の定義は変えられない（リンク先で変える）
+'------------------------------------------------------------------------------
+Public Function IsLinkedTable(ByVal cn As Object, ByVal t As String) As Boolean
+    Dim rs As Object
+    Set rs = cn.OpenSchema(adSchemaTables, Array(Empty, Empty, t, "LINK"))
+    IsLinkedTable = Not rs.EOF
+    rs.Close
+End Function
+
+' リンク先のファイル（リンクでなければ空）
+Public Function LinkSource(ByVal cn As Object, ByVal t As String) As String
+    Dim cat As Object
+    If Not IsLinkedTable(cn, t) Then Exit Function
+    Set cat = CreateObject("ADOX.Catalog")
+    Set cat.ActiveConnection = cn
+    LinkSource = CStr(cat.Tables(t).Properties("Jet OLEDB:Link Datasource").Value)
+End Function
+
+' リンク先のテーブル名
+Public Function LinkRemoteName(ByVal cn As Object, ByVal t As String) As String
+    Dim cat As Object
+    Set cat = CreateObject("ADOX.Catalog")
+    Set cat.ActiveConnection = cn
+    LinkRemoteName = CStr(cat.Tables(t).Properties("Jet OLEDB:Remote Table Name").Value)
+End Function
+
+Public Sub CreateLinkedTable(ByVal cn As Object, ByVal nm As String, ByVal src As String, ByVal remote As String)
+    Dim cat As Object, tbl As Object
+    Set cat = CreateObject("ADOX.Catalog")
+    Set cat.ActiveConnection = cn
+    Set tbl = CreateObject("ADOX.Table")
+    tbl.Name = nm
+    Set tbl.ParentCatalog = cat
+    tbl.Properties("Jet OLEDB:Link Datasource").Value = src
+    tbl.Properties("Jet OLEDB:Remote Table Name").Value = remote
+    tbl.Properties("Jet OLEDB:Create Link").Value = True
+    cat.Tables.Append tbl
+    WriteLog "リンク追加", nm & " → " & src & " の " & remote
+End Sub
+
+' リンク先のファイルを変える（同じ名前のテーブルがなければエラー）
+Public Sub RelinkTable(ByVal cn As Object, ByVal nm As String, ByVal src As String)
+    Dim cat As Object
+    Set cat = CreateObject("ADOX.Catalog")
+    Set cat.ActiveConnection = cn
+    cat.Tables(nm).Properties("Jet OLEDB:Link Datasource").Value = src
+    WriteLog "リンク先変更", nm & " → " & src
+End Sub
+
+'------------------------------------------------------------------------------
+' 制約なしの参照（リンクのテーブルへの参照）
+'   DB をまたぐリレーションは作れないので、USysExcessRefs に覚えておく。
+'   テーブルのシートの「参照先」とプルダウン、画面、クエリの結合に使う（値のチェックはしない）
+'------------------------------------------------------------------------------
+Private Function SoftRefTableExists(ByVal cn As Object) As Boolean
+    Dim rs As Object
+    Set rs = cn.OpenSchema(adSchemaTables, Array(Empty, Empty, SOFTREF_TABLE, "TABLE"))
+    SoftRefTableExists = Not rs.EOF
+    rs.Close
+End Function
+
+Public Function SqlText(ByVal s As String) As String
+    SqlText = "'" & Replace(s, "'", "''") & "'"
+End Function
+
+' 外部キーと同じ形（name, fkTable, fkCol, pkTable, pkCol）に soft = True を足したもの
+Public Function GetSoftRefs(ByVal cn As Object) As Collection
+    Dim c As New Collection, rs As Object, d As Object
+    Set GetSoftRefs = c
+    If Not SoftRefTableExists(cn) Then Exit Function
+    Set rs = cn.Execute("SELECT [表], [列], [参照表], [参照列] FROM " & Q(SOFTREF_TABLE))
+    Do Until rs.EOF
+        Set d = NewDict()
+        d("name") = ""
+        d("fkTable") = NzStr(rs.Fields(0).Value)
+        d("fkCol") = NzStr(rs.Fields(1).Value)
+        d("pkTable") = NzStr(rs.Fields(2).Value)
+        d("pkCol") = NzStr(rs.Fields(3).Value)
+        d("soft") = True
+        c.Add d
+        rs.MoveNext
+    Loop
+    rs.Close
+End Function
+
+' リレーション（外部キー）と制約なしの参照を合わせたもの
+Public Function GetRelations(ByVal cn As Object) As Collection
+    Dim c As Collection, d As Variant
+    Set c = GetForeignKeys(cn)
+    For Each d In GetSoftRefs(cn)
+        c.Add d
+    Next
+    Set GetRelations = c
+End Function
+
+' テーブル t の制約なしの参照を、cols（col("soft") の列）で置き換える
+Public Sub SaveSoftRefs(ByVal cn As Object, ByVal t As String, ByVal cols As Collection)
+    Dim col As Variant, a() As String, hasAny As Boolean
+    For Each col In cols
+        If col("soft") And Len(col("ref")) > 0 Then hasAny = True
+    Next
+    If Not SoftRefTableExists(cn) Then
+        If Not hasAny Then Exit Sub
+        ExecSql cn, "CREATE TABLE " & Q(SOFTREF_TABLE) & " ([表] TEXT(64) NOT NULL, [列] TEXT(64) NOT NULL, " & _
+                    "[参照表] TEXT(64) NOT NULL, [参照列] TEXT(64) NOT NULL)"
+    End If
+    ExecSql cn, "DELETE FROM " & Q(SOFTREF_TABLE) & " WHERE [表] = " & SqlText(t)
+    For Each col In cols
+        If col("soft") And Len(col("ref")) > 0 Then
+            a = Split(col("ref"), ".")
+            ExecSql cn, "INSERT INTO " & Q(SOFTREF_TABLE) & " ([表], [列], [参照表], [参照列]) VALUES (" & _
+                        SqlText(t) & ", " & SqlText(col("name")) & ", " & SqlText(Trim$(a(0))) & ", " & SqlText(Trim$(a(1))) & ")"
+        End If
+    Next
+End Sub
+
+' テーブル（col を渡せばその列）に関わる制約なしの参照を消す
+Public Sub DeleteSoftRefs(ByVal cn As Object, ByVal t As String, Optional ByVal col As String = "")
+    If Not SoftRefTableExists(cn) Then Exit Sub
+    If Len(col) > 0 Then
+        ExecSql cn, "DELETE FROM " & Q(SOFTREF_TABLE) & " WHERE ([表] = " & SqlText(t) & " AND [列] = " & SqlText(col) & ")" & _
+                    " OR ([参照表] = " & SqlText(t) & " AND [参照列] = " & SqlText(col) & ")"
+    Else
+        ExecSql cn, "DELETE FROM " & Q(SOFTREF_TABLE) & " WHERE [表] = " & SqlText(t) & " OR [参照表] = " & SqlText(t)
+    End If
+End Sub
+
+Public Sub RenameSoftRefTable(ByVal cn As Object, ByVal oldName As String, ByVal newName As String)
+    If Not SoftRefTableExists(cn) Then Exit Sub
+    ExecSql cn, "UPDATE " & Q(SOFTREF_TABLE) & " SET [表] = " & SqlText(newName) & " WHERE [表] = " & SqlText(oldName)
+    ExecSql cn, "UPDATE " & Q(SOFTREF_TABLE) & " SET [参照表] = " & SqlText(newName) & " WHERE [参照表] = " & SqlText(oldName)
+End Sub
 
 ' 指定したテーブルが「参照する／参照される」外部キーを削除する。削除したものを返す
 Public Function DropForeignKeysAround(ByVal cn As Object, ByVal tables As Collection) As Collection

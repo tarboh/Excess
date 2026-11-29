@@ -4,8 +4,8 @@ Attribute VB_Name = "modEdition"
 '
 '   ツール1（開発版）  : すべての機能。DB の作成・削除、ツール2/3 の書き出し
 '   ツール2（既存DB版）: DB の作成・削除なし。既存 DB のテーブル作成・削除・データ・SQL
-'   ツール3（配布版）  : 既存テーブルのデータ入力・読込と SELECT だけ。
-'                        テーブル作成・削除は、書き出すときの設定で有効にできる
+'   ツール3（配布版）  : 既存テーブルのデータを見る・直す・足すのと SELECT だけ。
+'                        テーブル作成・列の変更と、テーブル・列の削除は、書き出すときの設定で有効にできる
 '
 '   版と設定はブックの非表示の名前に入れる。名前がない／読めないときは
 '   いちばん制限の強い「配布版・作成も削除も無効」として扱う。
@@ -226,7 +226,7 @@ End Function
 '------------------------------------------------------------------------------
 Public Sub Excess_ApplyEdition(ByVal ed As Long, ByVal allowCreate As Boolean, _
                                ByVal allowDrop As Boolean, ByVal dbPath As String)
-    Dim ws As Worksheet, cn As Object, cur As Long
+    Dim ws As Worksheet, cn As Object, cur As Long, gone As Collection, x As Variant, i As Long
     cur = Edition()
     If ed < cur Or (cur = ED_USER And ed = ED_USER) Or ed < ED_DB Or ed > ED_USER Then
         Notify "この " & EditionName(cur) & " の版や設定は変えられません。", vbExclamation
@@ -249,35 +249,36 @@ Public Sub Excess_ApplyEdition(ByVal ed As Long, ByVal allowCreate As Boolean, _
     ThisWorkbook.Names(NM_OPT_DROP).Delete
     On Error GoTo 0
 
-    ' 要らないシートを消す
-    Set ws = GetSheet(SH_DDL)
-    If Not ws Is Nothing Then ws.Delete
-    If Not CanCreateTables() Then
-        Set ws = GetSheet(SH_DEF)
-        If Not ws Is Nothing Then ws.Delete
+    ' テーブルのシート（DB のデータの写し）は消す。一覧から開けば作り直される
+    Set gone = New Collection
+    For Each ws In ThisWorkbook.Worksheets
+        If IsTableSheet(ws) Then gone.Add ws
+    Next
+    For Each x In gone
+        x.Delete
+    Next
+    Set ws = GetSheet(SH_LOOKUP)              ' 参照のプルダウンの候補（DB のデータの写し）も消す
+    If Not ws Is Nothing Then
+        ws.Visible = xlSheetVisible
+        ws.Delete
     End If
 
-    ' 入力シートは形を残して、データだけ消す
-    For Each ws In ThisWorkbook.Worksheets
-        If IsDataSheet(ws) Then
-            With ws.Range(ws.Cells(DATA_FIRST_ROW, 1), ws.Cells(ws.Rows.Count, ws.Columns.Count))
-                .ClearContents
-                .Interior.Pattern = xlNone
-            End With
-            ws.Range("B3").Value = "追加"
-        End If
-    Next
-
-    ' クエリの結果は消す（定義と SQL は残す）
+    ' クエリの結果は消す（デザインと SQL は残す）
     For Each ws In ThisWorkbook.Worksheets
         If IsQuerySheet(ws) Then
             If ws.AutoFilterMode Then ws.AutoFilterMode = False
-            ws.Range(ws.Cells(QR_FIRST_ROW, 1), ws.Cells(ws.Rows.Count, ws.Columns.Count)).Clear
-            ws.Range("A2").Value = "［再実行］で最新の結果を出します"
+            ws.Range(ws.Cells(QR_HEAD_ROW, 2), ws.Cells(ws.Rows.Count, ws.Columns.Count)).Clear
+            ws.Range(ws.Cells(QR_SRC_ROW, 1), ws.Cells(QR_SRC_ROW, ws.Columns.Count)).ClearContents
+            ws.Range("A3").Value = "［実行］で最新の結果を出します"
+            If Not CanCreateTables() Then
+                For i = ws.Shapes.Count To 1 Step -1
+                    If InStr(ShapeAction(ws.Shapes(i)), "Excess_SaveQueryToDb") > 0 Then ws.Shapes(i).Delete
+                Next
+            End If
         End If
     Next
 
-    ' ログ・SQL の結果を消す
+    ' ログを消す
     Set ws = GetSheet(SH_LOG)
     ws.Range(ws.Cells(2, 1), ws.Cells(ws.Rows.Count, 3)).ClearContents
 
@@ -286,13 +287,13 @@ Public Sub Excess_ApplyEdition(ByVal ed As Long, ByVal allowCreate As Boolean, _
     On Error Resume Next
     If FileExists(GetDbPath()) Then
         Set cn = OpenConn()
-        RefreshTableListCore cn
+        RefreshNavCore cn
         CloseConn cn
     End If
     On Error GoTo 0
 
-    GetSheet(SH_MENU).Activate
-    GetSheet(SH_MENU).Range("C4").Select
+    GetSheet(SH_DB).Activate
+    GetSheet(SH_DB).Range("C4").Select
     Application.ScreenUpdating = True
     Application.DisplayAlerts = True
     g_Silent = False

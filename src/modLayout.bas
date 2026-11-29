@@ -78,7 +78,7 @@ Private Sub PrepareLayoutSheet(ByVal ws As Worksheet, ByVal t As String)
     ws.Rows(2).RowHeight = 28
     AddButton ws, "画面を開く", "Excess_OpenFormFromLayout", ws.Range("A2"), 100, 0
     AddButton ws, "配置を既定に戻す", "Excess_ResetLayout", ws.Range("A2"), 120, 106, RGB(110, 110, 110)
-    AddButton ws, "メニューへ", "Excess_GoMenu", ws.Range("A2"), 80, 232, RGB(110, 110, 110)
+    AddButton ws, "一覧へ", "Excess_GoList", ws.Range("A2"), 64, 232, CLR_BUTTON_SUB
     ws.Range("A3").Value = "図形を動かす・大きさや色を変えると、画面（フォーム）もそのとおりになります。図形はコピーして増やせます。"
     ws.Range("A4").Value = "［列名］＝入力欄　［検索］＝データを選ぶ　［一覧:子テーブル］＝関連データの一覧　［追加:子テーブル］［保存］［新規］［削除］［前へ］［次へ］［閉じる］＝ボタン　ほかの文字＝ラベル"
     ws.Range("A3:A4").Font.Size = 9
@@ -244,6 +244,7 @@ Private Sub CollectShape(ByVal shp As Shape, ByVal items As Collection, ByVal to
     Dim it As Object, g As Shape, text As String, t As String, hasText As Boolean
     If shp.Name Like "btn_*" Then Exit Sub
     If shp.Type = 4 Then Exit Sub                 ' コメント
+    If shp.Type = 8 Then Exit Sub                 ' フォームコントロール（入力規則のプルダウンなど）
     If shp.Type = 6 Then                          ' グループ
         For Each g In shp.GroupItems
             CollectShape g, items, top0

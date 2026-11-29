@@ -39,20 +39,17 @@ Public Const adSchemaPrimaryKeys As Long = 28
 Public Const DBCOLUMNFLAGS_ISLONG As Long = &H80
 
 '--- シート名 -----------------------------------------------------------------
-Public Const SH_MENU As String = "メニュー"
-Public Const SH_DEF As String = "テーブル定義"
-Public Const SH_QDEF As String = "クエリ定義"
+Public Const SH_DB As String = "DB"
+Public Const SH_NAV As String = "一覧"
 Public Const SH_SQL As String = "SQL"
 Public Const SH_LOG As String = "ログ"
-Public Const SH_DDL As String = "DDLプレビュー"
-Public Const DATA_PREFIX As String = "D_"
+Public Const SH_TOOL As String = "ツール作成"
+Public Const TABLE_PREFIX As String = "T_"
 Public Const QUERY_PREFIX As String = "Q_"
 Public Const SH_LIST As String = "_リスト"
 
 '--- 名前付き範囲 -------------------------------------------------------------
 Public Const NM_DBPATH As String = "Excess_DbPath"
-Public Const NM_TARGET As String = "Excess_TargetTable"
-Public Const NM_TABLELIST As String = "Excess_TableList"
 
 '--- 色 -----------------------------------------------------------------------
 Public Const CLR_HEADER As Long = &H7F3F1F      ' 濃い青 (BGR)
@@ -60,8 +57,13 @@ Public Const CLR_HEADER_FONT As Long = &HFFFFFF
 Public Const CLR_HINT As Long = &HF2F2F2
 Public Const CLR_ERROR As Long = &HC0C0FF       ' 薄い赤
 Public Const CLR_INPUT As Long = &HE6FFFF       ' 薄い黄
+Public Const CLR_CHANGED As Long = &H99E5FF     ' 薄い橙（変えたけれどまだ DB に入れていない）
+Public Const CLR_LABEL As Long = &HF3EBDD       ' 見出しの列（薄い青）
+Public Const CLR_AUTO As Long = &HE7E7E7        ' オートナンバーの列（灰）
 Public Const CLR_BUTTON As Long = &HA0612E      ' ボタン（青）
 Public Const CLR_BUTTON_DANGER As Long = &H3F3FC0
+Public Const CLR_BUTTON_SUB As Long = &H6E6E6E  ' ボタン（灰）
+Public Const CLR_BUTTON_FORM As Long = &H8FBF&  ' ボタン（画面）
 
 ' True のとき MsgBox を出さない（自動テスト用）
 Public g_Silent As Boolean
@@ -142,21 +144,13 @@ Public Function SafeSheetName(ByVal s As String) As String
     SafeSheetName = Left$(s, 31)
 End Function
 
-Public Function DataSheetName(ByVal tableName As String) As String
-    DataSheetName = SafeSheetName(DATA_PREFIX & tableName)
-End Function
-
-' データ入力シートかどうか（A1 に「テーブル」と書かれ、B1 にテーブル名がある）
-Public Function IsDataSheet(ByVal ws As Worksheet) As Boolean
-    IsDataSheet = (CStr(ws.Range("A1").Value) = "テーブル" And Len(CStr(ws.Range("B1").Value)) > 0 _
-                   And Left$(ws.Name, Len(DATA_PREFIX)) = DATA_PREFIX)
-End Function
-
 ' 図形（ボタン）をすべて削除
+'   フォーム コントロール（Type 8）は残す。入力規則のセルを選ぶと Excel が▼のために
+'   "Drop Down N" を作るが、これを消すとそのシートでは▼が出なくなるため。
 Public Sub DeleteShapes(ByVal ws As Worksheet)
     Dim i As Long
     For i = ws.Shapes.Count To 1 Step -1
-        ws.Shapes(i).Delete
+        If ws.Shapes(i).Type <> 8 Then ws.Shapes(i).Delete   ' 8 = msoFormControl
     Next
 End Sub
 
@@ -183,6 +177,40 @@ Public Function AddButton(ByVal ws As Worksheet, ByVal caption As String, ByVal 
         .OnAction = macroName
     End With
     Set AddButton = shp
+End Function
+
+' 図形に登録したマクロ名。読めない図形（入力規則のプルダウン、コメントなど）は空文字
+Public Function ShapeAction(ByVal shp As Shape) As String
+    If Left$(shp.Name, 4) <> "btn_" Then Exit Function   ' Excess のボタンだけを見る
+    On Error Resume Next
+    ShapeAction = shp.OnAction
+End Function
+
+' 横に並べてボタンを置く。次のボタンの位置（offsetX）を返す
+Public Function PlaceButton(ByVal ws As Worksheet, ByVal caption As String, ByVal macroName As String, _
+                            ByVal anchor As Range, ByVal widthPt As Single, ByVal offsetX As Single, _
+                            Optional ByVal color As Long = CLR_BUTTON) As Single
+    AddButton ws, caption, macroName, anchor, widthPt, offsetX, color
+    PlaceButton = offsetX + widthPt + 6
+End Function
+
+' 列番号 → 列の記号（3 → "C"）
+Public Function ColLetter(ByVal c As Long) As String
+    ColLetter = Split(ThisWorkbook.Worksheets(1).Cells(1, c).Address(True, False), "$")(0)
+End Function
+
+Public Function CellStr(ByVal v As Variant) As String
+    If IsError(v) Then Exit Function
+    If IsNull(v) Or IsEmpty(v) Then Exit Function
+    CellStr = Trim$(CStr(v))
+End Function
+
+' 名前を聞く（キャンセルなら空文字）
+Public Function AskName(ByVal prompt As String, Optional ByVal defaultText As String = "") As String
+    Dim v As Variant
+    v = Application.InputBox(prompt, "Excess", defaultText, Type:=2)
+    If VarType(v) = vbBoolean Then Exit Function
+    AskName = Trim$(CStr(v))
 End Function
 
 '------------------------------------------------------------------------------
@@ -251,6 +279,7 @@ Public Function JoinCollection(ByVal c As Collection, ByVal sep As String, Optio
 End Function
 
 Public Sub BeginBusy()
+    Application.EnableEvents = False   ' シートの変更の印（Workbook_SheetChange）を付けない
     Application.ScreenUpdating = False
     Application.Cursor = xlWait
     Application.StatusBar = "Excess: 処理中…"
