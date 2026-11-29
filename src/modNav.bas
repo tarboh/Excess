@@ -602,6 +602,7 @@ End Sub
 Public Function OpenQueryNamed(ByVal qn As String) As Boolean
     Dim ws As Worksheet
     Set ws = FindQuerySheet(qn)
+    If Not ws Is Nothing Then UpgradeQuerySheet ws
     If ws Is Nothing Then
         OpenQueryNamed = RunQueryNamed(qn)
     ElseIf Len(CStr(ws.Cells(QR_HEAD_ROW, QR_COL0).Value)) = 0 And ws.Cells(QG_SRC, ws.Columns.Count).End(xlToLeft).Column >= QG_COL0 Then
@@ -665,6 +666,8 @@ Public Function RenameQueryCore(ByVal qn As String, ByVal nm As String) As Boole
     End If
     ws.Name = QuerySheetName(nm)
     ws.Range("B1").Value = "'" & nm
+    RenameQueryInfo "Q", qn, nm             ' しまってある SQL と列の元も
+    RenameResultSheet qn, nm                ' 結果の別シート（R_）も
     If FileExists(GetDbPath()) Then
         Set cn = OpenConn()
         RefreshNavCore cn
@@ -700,6 +703,7 @@ Public Function DeleteQueryCore(ByVal qn As String) As Boolean
         Application.DisplayAlerts = False
         ws.Delete
         Application.DisplayAlerts = True
+        DeleteQueryInfo "Q", qn
         msg = "クエリ「" & qn & "」を削除しました。"
     End If
     If inDb And CanDropTables() Then
@@ -715,6 +719,7 @@ Public Function DeleteQueryCore(ByVal qn As String) As Boolean
     ElseIf inDb And ws Is Nothing Then
         msg = "DB のクエリは、この " & EditionName() & " では削除できません。"
     End If
+    If Len(msg) > 0 And FindQuerySheet(qn) Is Nothing Then DeleteResultSheet qn   ' 結果の別シート（R_）も消す
     If Not cn Is Nothing Then RefreshNavCore cn
     CloseConn cn
     If Len(msg) > 0 Then Notify msg

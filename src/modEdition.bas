@@ -263,12 +263,19 @@ Public Sub Excess_ApplyEdition(ByVal ed As Long, ByVal allowCreate As Boolean, _
         ws.Delete
     End If
 
-    ' クエリの結果は消す（デザインと SQL は残す）
+    ' クエリの結果は消す（デザイン・条件・SQL は残す）。結果の別シート（R_）は消す
+    Set gone = New Collection
+    For Each ws In ThisWorkbook.Worksheets
+        If IsResultSheet(ws) Then gone.Add ws
+    Next
+    For Each x In gone
+        DeleteQueryInfo "R", CStr(x.Range("B1").Value)   ' しまってある SQL と列の元も
+        x.Delete
+    Next
     For Each ws In ThisWorkbook.Worksheets
         If IsQuerySheet(ws) Then
-            If ws.AutoFilterMode Then ws.AutoFilterMode = False
-            ws.Range(ws.Cells(QR_HEAD_ROW, 2), ws.Cells(ws.Rows.Count, ws.Columns.Count)).Clear
-            ws.Range(ws.Cells(QR_SRC_ROW, 1), ws.Cells(QR_SRC_ROW, ws.Columns.Count)).ClearContents
+            UpgradeQuerySheet ws
+            ClearQueryResult ws
             ws.Range("A3").Value = "［実行］で最新の結果を出します"
             If Not CanCreateTables() Then
                 For i = ws.Shapes.Count To 1 Step -1

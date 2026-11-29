@@ -866,6 +866,8 @@ Public Sub Excess_OnOpen()
     For Each ws In ThisWorkbook.Worksheets
         If IsTableSheet(ws) Then
             If ws.ProtectContents Then ProtectTableSheet ws
+        ElseIf IsQuerySheet(ws) Then
+            UpgradeQuerySheet ws          ' 前の形のクエリのシートを今の形にする
         End If
     Next
 End Sub

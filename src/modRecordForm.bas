@@ -91,7 +91,7 @@ End Sub
 '------------------------------------------------------------------------------
 Public Function Excess_OnDoubleClick(ByVal Sh As Object, ByVal Target As Range) As Boolean
     Dim ws As Worksheet, cn As Object, t As String, kt As String, c As Long, lastCol As Long
-    Dim cands As New Collection, src As String, x As Variant, pks As Collection, done As Object
+    Dim cands As New Collection, src As String, x As Variant, pks As Collection, done As Object, headRow As Long, col0 As Long
     On Error GoTo EH
     If TypeName(Sh) <> "Worksheet" Then Exit Function
     If Target.Cells.Count <> 1 Then Exit Function
@@ -100,16 +100,17 @@ Public Function Excess_OnDoubleClick(ByVal Sh As Object, ByVal Target As Range) 
     If ws.Name = SH_NAV Then
         Excess_OnDoubleClick = NavOnDoubleClick(ws, Target)
         Exit Function
-    ElseIf IsQuerySheet(ws) Then
-        If Target.Row < QR_FIRST_ROW Then Exit Function
-        lastCol = ws.Cells(QR_HEAD_ROW, ws.Columns.Count).End(xlToLeft).Column
-        If Target.Column > lastCol Or Target.Column < QR_COL0 Then Exit Function
-        If Application.WorksheetFunction.CountA(ws.Range(ws.Cells(Target.Row, QR_COL0), ws.Cells(Target.Row, lastCol))) = 0 Then Exit Function
+    ElseIf ResultLayout(ws, headRow, col0) Then
+        ' クエリの結果（Q_ の右側、R_ のシート）
+        If Target.Row <= headRow Then Exit Function
+        lastCol = ws.Cells(headRow, ws.Columns.Count).End(xlToLeft).Column
+        If Target.Column > lastCol Or Target.Column < col0 Then Exit Function
+        If Application.WorksheetFunction.CountA(ws.Range(ws.Cells(Target.Row, col0), ws.Cells(Target.Row, lastCol))) = 0 Then Exit Function
         ' クリックした列のテーブルを優先し、なければ左の列から順に
-        src = CStr(ws.Cells(QR_SRC_ROW, Target.Column).Value)
+        src = ResultSourceAt(ws, Target.Column - col0 + 1)
         If InStr(src, ".") > 0 Then cands.Add Left$(src, InStr(src, ".") - 1)
-        For c = QR_COL0 To lastCol
-            src = CStr(ws.Cells(QR_SRC_ROW, c).Value)
+        For c = col0 To lastCol
+            src = ResultSourceAt(ws, c - col0 + 1)
             If InStr(src, ".") > 0 Then cands.Add Left$(src, InStr(src, ".") - 1)
         Next
         Set done = NewDict()
@@ -123,8 +124,8 @@ Public Function Excess_OnDoubleClick(ByVal Sh As Object, ByVal Target As Range) 
                     End If
                     Set pks = GetPrimaryKeyCols(cn, CStr(x))
                     If pks.Count = 1 Then
-                        For c = QR_COL0 To lastCol
-                            If StrComp(CStr(ws.Cells(QR_SRC_ROW, c).Value), x & "." & pks(1), vbTextCompare) = 0 Then
+                        For c = col0 To lastCol
+                            If StrComp(ResultSourceAt(ws, c - col0 + 1), x & "." & pks(1), vbTextCompare) = 0 Then
                                 kt = KeyText(ws.Cells(Target.Row, c).Value)
                                 If Len(kt) > 0 Then t = CStr(x)
                                 Exit For
@@ -158,142 +159,18 @@ EH:
 End Function
 
 '==============================================================================
-' 自動テスト用（いちばん上に開いているフォームを操作する）
+' 自動テスト用（FormTest_* は modFormTest にある。テストは modRecordForm の手続きを
+'   Application.Run で直接呼ばない: Excel の外から Run で modRecordForm に入ると、シートを足したり
+'   消したりした後に Excel が落ちることがあるため。VBA の中からの呼び出しなら落ちない）
 '==============================================================================
-Private Function TopForm() As clsRecordForm
+' いちばん上に開いているフォーム
+Public Function TopRecordForm() As Object
     If m_Stack Is Nothing Then Err.Raise vbObjectError + 4101, "Excess", "フォームが開いていません"
     If m_Stack.Count = 0 Then Err.Raise vbObjectError + 4101, "Excess", "フォームが開いていません"
-    Set TopForm = m_Stack(m_Stack.Count)
+    Set TopRecordForm = m_Stack(m_Stack.Count)
 End Function
 
-Public Function FormTest_Depth() As Long
-    On Error GoTo EH
-    If Not m_Stack Is Nothing Then FormTest_Depth = m_Stack.Count
-    Exit Function
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
+' 開いているフォームの数（子を開くと増える）
+Public Function RecordFormDepth() As Long
+    If Not m_Stack Is Nothing Then RecordFormDepth = m_Stack.Count
 End Function
-
-Public Function FormTest_Table() As String
-    On Error GoTo EH
-    FormTest_Table = TopForm().Meta.Item("table")
-    Exit Function
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Function
-
-Public Function FormTest_Key() As String
-    On Error GoTo EH
-    FormTest_Key = KeyText(TopForm().Key)
-    Exit Function
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Function
-
-Public Function FormTest_Caption() As String
-    On Error GoTo EH
-    FormTest_Caption = TopForm().Form.Caption
-    Exit Function
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Function
-
-Public Sub FormTest_Set(ByVal nm As String, ByVal v As Variant)
-    On Error GoTo EH
-    TopForm().TestSet nm, v
-    Exit Sub
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Sub
-
-Public Function FormTest_Get(ByVal nm As String) As String
-    On Error GoTo EH
-    FormTest_Get = TopForm().TestGet(nm)
-    Exit Function
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Function
-
-Public Sub FormTest_Do(ByVal cmd As String)
-    On Error GoTo EH
-    TopForm().OnCommand "cmd:" & cmd
-    Exit Sub
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Sub
-
-Public Function FormTest_ListCount(ByVal spec As String) As Long
-    On Error GoTo EH
-    FormTest_ListCount = TopForm().TestList(spec).ListCount
-    Exit Function
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Function
-
-Public Function FormTest_ListText(ByVal spec As String, ByVal r As Long, ByVal c As Long) As String
-    On Error GoTo EH
-    FormTest_ListText = CStr(TopForm().TestList(spec).List(r, c))
-    Exit Function
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Function
-
-Public Sub FormTest_OpenListRow(ByVal spec As String, ByVal r As Long)
-    On Error GoTo EH
-    TopForm().TestList(spec).ListIndex = r
-    TopForm().OnListOpen spec
-    Exit Sub
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Sub
-
-Public Sub FormTest_Search(ByVal text As String)
-    On Error GoTo EH
-    TopForm().TestCtl("検索").Text = text
-    Exit Sub
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Sub
-
-' "left,top,width,height,種類" を返す
-Public Function FormTest_CtlInfo(ByVal nm As String) As String
-    On Error GoTo EH
-    Dim c As Object
-    Set c = TopForm().TestCtl(nm)
-    FormTest_CtlInfo = Format$(c.Left, "0") & "," & Format$(c.Top, "0") & "," & Format$(c.Width, "0") & "," & _
-                       Format$(c.Height, "0") & "," & TypeName(c)
-    Exit Function
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Function
-
-Public Function FormTest_ControlCount() As Long
-    On Error GoTo EH
-    FormTest_ControlCount = TopForm().Form.Controls.Count
-    Exit Function
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Function
-
-Public Sub FormTest_Close()
-    On Error GoTo EH
-    Dim f As clsRecordForm
-    Set f = TopForm()
-    f.CloseForm
-    f.Dispose
-    Exit Sub
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Sub
-
-Public Sub FormTest_Open(ByVal t As String, ByVal k As String)
-    On Error GoTo EH
-    If Len(k) = 0 Then
-        OpenRecordForm t, Empty, Nothing, True
-    Else
-        OpenRecordForm t, k, Nothing
-    End If
-    Exit Sub
-EH:
-    g_LastMessage = "テストエラー: " & Err.Description
-End Sub

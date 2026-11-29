@@ -19,7 +19,7 @@ Public Function BuildSampleAt(ByVal p As String) As Boolean
     Dim cn As Object, s As Variant, msg As String, defs As Object, errs As New Collection
     If Denied(CanManageDb(), "サンプルの作成") Then Exit Function
     If Ask("案件管理のサンプル DB を作ります。" & vbCrLf & _
-           "同じ名前のクエリ（案件一覧・ステータス別・対応履歴一覧）と画面レイアウト（顧客・案件）のシートは、サンプルで置き換わります。よろしいですか？", _
+           "同じ名前のクエリ（案件一覧・要注意の案件・ステータス別・対応履歴一覧）と画面レイアウト（顧客・案件）のシートは、サンプルで置き換わります。よろしいですか？", _
            vbOKCancel, vbOK) <> vbOK Then Exit Function
     If FileExists(p) Then
         If Ask("同じ名前のファイルがあります。消して作り直しますか？" & vbCrLf & p, vbYesNo Or vbDefaultButton2 Or vbExclamation, vbYes) <> vbYes Then Exit Function
@@ -38,7 +38,8 @@ Public Function BuildSampleAt(ByVal p As String) As Boolean
         ExecSql cn, CStr(s)
     Next
 
-    CreateQuerySheet "案件一覧", QueryCaseList()
+    CreateQuerySheet "案件一覧", QueryCaseList(), Nothing, CaseListConds()
+    CreateQuerySheet "要注意の案件", QueryAttention(), AttentionGroups(), AttentionConds()
     CreateQuerySheet "ステータス別", QueryByStatus()
     CreateQuerySheet "対応履歴一覧", QueryHistory()
     CreateLayoutSheet cn, "顧客", True
@@ -49,11 +50,13 @@ Public Function BuildSampleAt(ByVal p As String) As Boolean
 
     RunQueryNamed "ステータス別"
     RunQueryNamed "対応履歴一覧"
+    RunQueryNamed "要注意の案件"
     RunQueryNamed "案件一覧"
     GetSheet(QuerySheetName("案件一覧")).Activate
 
     msg = "案件管理のサンプルを作りました。" & vbCrLf & p & vbCrLf & vbCrLf & _
           "・「Q_案件一覧」の行をダブルクリックすると、その案件の画面が開きます" & vbCrLf & _
+          "・「Q_要注意の案件」は、左の条件をグループ（AND / OR）で組んだ例です" & vbCrLf & _
           "・画面では編集・保存、対応履歴の追加（［対応履歴 を追加］）ができます" & vbCrLf & _
           "・「L_案件」シートの図形を動かすと、画面の配置が変わります" & vbCrLf & _
           "・「一覧」からテーブルを開くと、列の定義とデータを見て直せます"
@@ -131,38 +134,72 @@ Private Function SampleInserts() As Collection
     Set SampleInserts = c
 End Function
 
-' クエリのデザイン: 列ごとに Array(列, 表示名, 集計, 並べ替え, 並べ順, 条件, 非表示, メモ)
+' クエリのデザイン: 列ごとに Array(列, 表示名, 集計, 並べ替え, 並べ順, 非表示, メモ)
+'   条件: Array(グループ, 列, 比べ方, 値, 値（まで）, メモ)　グループ: Array(グループ, つなぎ方, 否定, メモ)
 Private Function QueryCaseList() As Collection
     Dim c As New Collection
-    c.Add Array("案件.案件ID", "", "", "", "", "", "", "完了していない案件")
-    c.Add Array("案件.案件名", "", "", "", "", "", "", "")
-    c.Add Array("顧客.顧客名", "", "", "", "", "", "", "")
-    c.Add Array("担当者.氏名", "担当者", "", "", "", "", "", "")
-    c.Add Array("案件.ステータス", "", "", "", "", "<> '完了'", "", "")
-    c.Add Array("案件.優先度", "", "", "", "", "", "", "")
-    c.Add Array("案件.期限", "", "", "昇順", "2", "", "", "")
-    c.Add Array("案件.見込金額", "", "", "", "", "", "", "")
-    c.Add Array("ステータス.並び順", "", "", "昇順", "1", "", "○", "並べ替えだけに使う")
+    c.Add Array("案件.案件ID", "", "", "", "", "", "完了していない案件")
+    c.Add Array("案件.案件名", "", "", "", "", "", "")
+    c.Add Array("顧客.顧客名", "", "", "", "", "", "")
+    c.Add Array("担当者.氏名", "担当者", "", "", "", "", "")
+    c.Add Array("案件.ステータス", "", "", "", "", "", "")
+    c.Add Array("案件.優先度", "", "", "", "", "", "")
+    c.Add Array("案件.期限", "", "", "昇順", "2", "", "")
+    c.Add Array("案件.見込金額", "", "", "", "", "", "")
+    c.Add Array("ステータス.並び順", "", "", "昇順", "1", "○", "並べ替えだけに使う")
     Set QueryCaseList = c
+End Function
+
+Private Function CaseListConds() As Collection
+    Dim c As New Collection
+    c.Add Array("", "案件.ステータス", "等しくない", "完了", "", "")
+    Set CaseListConds = c
+End Function
+
+' 条件のグループの例: 完了していない かつ（優先度が高 または 期限が 12/15 より前）
+Private Function QueryAttention() As Collection
+    Dim c As New Collection
+    c.Add Array("案件.案件ID", "", "", "", "", "", "")
+    c.Add Array("案件.案件名", "", "", "", "", "", "")
+    c.Add Array("顧客.顧客名", "", "", "", "", "", "")
+    c.Add Array("担当者.氏名", "担当者", "", "", "", "", "")
+    c.Add Array("案件.優先度", "", "", "", "", "", "")
+    c.Add Array("案件.期限", "", "", "昇順", "", "", "")
+    Set QueryAttention = c
+End Function
+
+Private Function AttentionGroups() As Collection
+    Dim c As New Collection
+    c.Add Array("（全体）", "AND", "", "")
+    c.Add Array("A", "OR", "", "どちらかに当てはまる")
+    Set AttentionGroups = c
+End Function
+
+Private Function AttentionConds() As Collection
+    Dim c As New Collection
+    c.Add Array("", "案件.ステータス", "等しくない", "完了", "", "")
+    c.Add Array("A", "案件.優先度", "等しい", "高", "", "")
+    c.Add Array("A", "案件.期限", "より小さい", "2026/12/15", "", "期限が近い")
+    Set AttentionConds = c
 End Function
 
 Private Function QueryByStatus() As Collection
     Dim c As New Collection
-    c.Add Array("ステータス.ステータス", "", "グループ化", "", "", "", "", "案件のないステータスも出る")
-    c.Add Array("案件.案件ID", "件数", "件数", "", "", "", "", "")
-    c.Add Array("案件.見込金額", "見込金額計", "合計", "", "", "", "", "")
-    c.Add Array("ステータス.並び順", "", "", "昇順", "", "", "○", "")
+    c.Add Array("ステータス.ステータス", "", "グループ化", "", "", "", "案件のないステータスも出る")
+    c.Add Array("案件.案件ID", "件数", "件数", "", "", "", "")
+    c.Add Array("案件.見込金額", "見込金額計", "合計", "", "", "", "")
+    c.Add Array("ステータス.並び順", "", "", "昇順", "", "○", "")
     Set QueryByStatus = c
 End Function
 
 Private Function QueryHistory() As Collection
     Dim c As New Collection
-    c.Add Array("対応履歴.対応日", "", "", "降順", "", "", "", "")
-    c.Add Array("案件.案件ID", "", "", "", "", "", "", "")
-    c.Add Array("案件.案件名", "", "", "", "", "", "", "")
-    c.Add Array("顧客.顧客名", "", "", "", "", "", "", "対応履歴 → 案件 → 顧客 と自動で結合")
-    c.Add Array("担当者.氏名", "担当者", "", "", "", "", "", "対応履歴の担当者")
-    c.Add Array("対応履歴.対応内容", "", "", "", "", "", "", "")
-    c.Add Array("対応履歴.次回予定", "", "", "", "", "", "", "")
+    c.Add Array("対応履歴.対応日", "", "", "降順", "", "", "")
+    c.Add Array("案件.案件ID", "", "", "", "", "", "")
+    c.Add Array("案件.案件名", "", "", "", "", "", "")
+    c.Add Array("顧客.顧客名", "", "", "", "", "", "対応履歴 → 案件 → 顧客 と自動で結合")
+    c.Add Array("担当者.氏名", "担当者", "", "", "", "", "対応履歴の担当者")
+    c.Add Array("対応履歴.対応内容", "", "", "", "", "", "")
+    c.Add Array("対応履歴.次回予定", "", "", "", "", "", "")
     Set QueryHistory = c
 End Function

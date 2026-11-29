@@ -59,12 +59,43 @@ try {
         }
     }
     function Grid($ws, $cols) {
-        # クエリのデザイン（行: 5 列 6 表示名 7 集計 8 並べ替え 9 並べ順 10 条件 11 非表示）
-        $c = 2
+        # クエリのデザイン（右側の I 列から。行: 6 列 7 表示名 8 集計 9 並べ替え 10 並べ順 11 非表示 12 メモ）
+        $c = 9
         foreach ($col in $cols) {
-            for ($i = 0; $i -lt $col.Count; $i++) { if ($null -ne $col[$i]) { $ws.Cells.Item(5 + $i, $c).Value2 = [string]$col[$i] } }
+            for ($i = 0; $i -lt $col.Count; $i++) { if ($null -ne $col[$i]) { $ws.Cells.Item(6 + $i, $c).Value2 = [string]$col[$i] } }
             $c++
         }
+    }
+    function CondMark($ws, $mark) {
+        # A 列をまとめて読む（セルを 1 つずつ読むと COM オブジェクトが大量にできる）
+        $v = $ws.Range('A1:A300').Value2
+        for ($r = 1; $r -le 300; $r++) { if ([string]$v[$r, 1] -eq $mark) { return $r } }
+        return 0
+    }
+    function Conds($ws, $rows) {
+        # 左の条件の表（列: グループ 列 比べ方 値 値（まで） メモ）。前の条件は消す
+        $r = (CondMark $ws '［条件］') + 2
+        $null = $ws.Range($ws.Cells.Item($r, 1), $ws.Cells.Item($r + 30, 6)).ClearContents()
+        foreach ($row in $rows) {
+            for ($i = 0; $i -lt $row.Count; $i++) { if ($null -ne $row[$i]) { $ws.Cells.Item($r, 1 + $i).Value2 = [string]$row[$i] } }
+            $r++
+        }
+    }
+    function Groups($ws, $rows) {
+        # 左のグループの表（列: グループ つなぎ方 否定）。（全体）の行から書き直す
+        $r = (CondMark $ws '［グループ］') + 2
+        $last = (CondMark $ws '［条件］') - 1
+        $null = $ws.Range($ws.Cells.Item($r, 1), $ws.Cells.Item($last, 6)).ClearContents()
+        foreach ($row in $rows) {
+            for ($i = 0; $i -lt $row.Count; $i++) { if ($null -ne $row[$i]) { $ws.Cells.Item($r, 1 + $i).Value2 = [string]$row[$i] } }
+            $r++
+        }
+    }
+    function Release {
+        # 消すシートのセルなどを握ったままにしない（消えたシートの COM オブジェクトを後で解放すると Excel が落ちることがある）
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+        [System.Runtime.InteropServices.Marshal]::CleanupUnusedObjectsInCurrentContext()
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()
     }
     function DbQ($path, $sql) {
         $cn = New-Object -ComObject ADODB.Connection
@@ -352,7 +383,9 @@ try {
     Check '3 テーブル' ($nav.Range('A2').Text -like '*3 テーブル*') $nav.Range('A2').Text
     $r = NavRow 2 '注文'
     Check '件数と列数' ($r -gt 0 -and $nav.Cells.Item($r, 3).Value2 -eq 3 -and $nav.Cells.Item($r, 4).Value2 -eq 6) "$r"
-    $ok = $xl.Run("'$($wb.Name)'!Excess_OnDoubleClick", $nav, $nav.Cells.Item($r, 2))
+    # ダブルクリックは modFormTest の FormTest_DoubleClick から呼ぶ（modRecordForm の手続きを Run で直接呼ぶと
+    # Excel が落ちることがある。modFormTest.bas の説明を参照）
+    $ok = $xl.Run("'$($wb.Name)'!FormTest_DoubleClick", $nav, $nav.Cells.Item($r, 2))
     Check 'ダブルクリックでテーブルを開く' ($ok -and $xl.ActiveSheet.Name -eq 'T_注文') $xl.ActiveSheet.Name
     $null = F 'OpenDatabaseAt' (Join-Path $work 'ない.accdb')
     Check 'ない DB は開かない' ((Msg) -like '*見つかりません*')
@@ -378,7 +411,7 @@ try {
     $null = F 'SaveSqlToDbCore' '名簿'
     Check 'SELECT を DB のクエリとして保存' ((Msg) -like '*「名簿」を DB に保存しました*' -and (Query "SELECT COUNT(*) FROM [名簿]") -eq 2 -and $sq.Range('B13').Text -like '*名簿*保存しました*') (Msg)
     $null = F 'OpenQueryNamed' '名簿'
-    Check '保存した SQL を一覧から開く' ((Msg) -eq '名簿: 2 件' -and (Sh 'Q_名簿').Range('B13').Text -like '*顧客名*メール*' -and (Sh 'Q_名簿').Range('B5').Text -eq '') (Msg)
+    Check '保存した SQL を一覧から開く' ((Msg) -eq '名簿: 2 件' -and (Sh 'Q_名簿').Range('I13').Text -like '*顧客名*メール*' -and (Sh 'Q_名簿').Range('I6').Text -eq '') (Msg)
     $null = F 'Excess_GoSql'
     $null = F 'SaveSqlToDbCore' '名簿'
     Check 'シートと同じ名前では保存しない' ((Msg) -like '*同じ名前のクエリのシート*') (Msg)
@@ -390,31 +423,102 @@ try {
     Write-Host "[15] クエリ（リレーションから自動で結合）"
     $null = F 'AddQueryCore' '注文一覧'
     $q1 = Sh 'Q_注文一覧'
-    Check 'クエリのシートができる' ($xl.ActiveSheet.Name -eq 'Q_注文一覧' -and $q1.Range('A5').Text -eq '列')
+    Check 'クエリのシートができる（左に条件、右にデザイン）' ($xl.ActiveSheet.Name -eq 'Q_注文一覧' -and $q1.Range('H5').Text -eq '［列］' -and $q1.Range('H6').Text -eq '列' -and $q1.Range('A5').Text -eq '［グループ］' -and $q1.Range('A7').Text -eq '（全体）' -and (CondMark $q1 '［条件］') -gt 7)
     Grid $q1 @( @('注文.注文ID', $null, $null, '降順'), @(, '注文.注文日時'), @(, '顧客.顧客名'), @(, '商品.商品名'),
                 @(, '注文.数量'), @(, '商品.単価'), @('[商品].[単価]*[注文].[数量]', '金額') )
     $null = F 'RunQueryNamed' '注文一覧'
     Check '実行' ((Msg) -eq '注文一覧: 3 件') (Msg)
-    Check '結果はデザインの列の下' ($q1.Range('B16').Text -eq '注文ID' -and $q1.Range('D16').Text -eq '顧客名' -and $q1.Range('H16').Text -eq '金額') "$($q1.Range('B16').Text),$($q1.Range('D16').Text),$($q1.Range('H16').Text)"
-    Check '降順・式' ([double]$q1.Range('B17').Value2 -gt [double]$q1.Range('B18').Value2 -and [double]$q1.Range('H17').Value2 -eq 161) "$($q1.Range('B17').Value2) $($q1.Range('H17').Value2)"
-    Check '列の元を覚える' ($q1.Range('D15').Text -eq '顧客.顧客名') $q1.Range('D15').Text
+    Check '結果はデザインの列の下' ($q1.Range('I14').Text -eq '注文ID' -and $q1.Range('K14').Text -eq '顧客名' -and $q1.Range('O14').Text -eq '金額') "$($q1.Range('I14').Text),$($q1.Range('K14').Text),$($q1.Range('O14').Text)"
+    Check '降順・式' ([double]$q1.Range('I15').Value2 -gt [double]$q1.Range('I16').Value2 -and [double]$q1.Range('O15').Value2 -eq 161) "$($q1.Range('I15').Value2) $($q1.Range('O15').Value2)"
+    Check '列の元を覚える' ((F 'ResultSourceAt' @($q1, 3)) -eq '顧客.顧客名') (F 'ResultSourceAt' @($q1, 3))
+    Check 'Q_ の結果にはオートフィルターを付けない' (-not $q1.AutoFilterMode)
     $null = F 'AddQueryCore' '顧客別の数量'
     $q2 = Sh 'Q_顧客別の数量'
     Grid $q2 @( @('顧客.顧客名', $null, 'グループ化', '昇順'), @('注文.注文ID', '注文数', '件数'), @('注文.数量', $null, '合計') )
     $null = F 'RunQueryNamed' '顧客別の数量'
-    $sumCnt = [double]$q2.Range('C17').Value2 + [double]$q2.Range('C18').Value2
-    $sumQty = [double]$q2.Range('D17').Value2 + [double]$q2.Range('D18').Value2
-    Check '集計' ((Msg) -eq '顧客別の数量: 2 件' -and $q2.Range('D16').Text -eq '数量の合計' -and $sumCnt -eq 3 -and $sumQty -eq 6) "$(Msg) $($q2.Range('D16').Text) $sumCnt $sumQty"
+    $sumCnt = [double]$q2.Range('J15').Value2 + [double]$q2.Range('J16').Value2
+    $sumQty = [double]$q2.Range('K15').Value2 + [double]$q2.Range('K16').Value2
+    Check '集計' ((Msg) -eq '顧客別の数量: 2 件' -and $q2.Range('K14').Text -eq '数量の合計' -and $sumCnt -eq 3 -and $sumQty -eq 6) "$(Msg) $($q2.Range('K14').Text) $sumCnt $sumQty"
     $null = F 'AddQueryCore' 'テスト条件'
-    Grid (Sh 'Q_テスト条件') @( @(, '注文.注文ID'), @('顧客.顧客名', $null, $null, $null, $null, '山田*'), @('商品.商品名', $null, $null, $null, $null, "<> 'みかん'") )
+    Grid (Sh 'Q_テスト条件') @( @(, '注文.注文ID'), @(, '顧客.顧客名'), @(, '商品.商品名') )
+    Conds (Sh 'Q_テスト条件') @( @('', '顧客.顧客名', 'あいまい（* ?）', '山田*'), @('', '商品.商品名', '<>', 'みかん') )
     $null = F 'RunQueryNamed' 'テスト条件'
-    Check '条件（あいまい・<>）' ((Msg) -eq 'テスト条件: 1 件') (Msg)
+    Check '条件（あいまい・記号の <>）' ((Msg) -eq 'テスト条件: 1 件') (Msg)
+
+    Write-Host "[15-2] 条件のグループ"
+    $null = F 'AddQueryCore' '条件グループ'
+    $qg = Sh 'Q_条件グループ'
+    Grid $qg @( @(, '注文.注文ID'), @(, '注文.数量') )
+    $join = "FROM (注文 o LEFT JOIN 顧客 c ON o.顧客ID = c.顧客ID) LEFT JOIN 商品 p ON o.商品コード = p.商品コード"
+    Conds $qg @(, @('', '商品.商品名', 'いずれか', 'りんご, みかん'))
+    $null = F 'RunQueryNamed' '条件グループ'
+    $want = Query "SELECT COUNT(*) $join WHERE p.商品名 IN ('りんご', 'みかん')"
+    Check 'いずれか（条件だけに出てくるテーブルも結合）' ((Msg) -eq "条件グループ: $want 件" -and $want -gt 0) "$(Msg) / $want"
+    Conds $qg @(, @('', '商品.商品名', 'いずれでもない', "みかん`nぶどう"))
+    $null = F 'RunQueryNamed' '条件グループ'
+    $want = Query "SELECT COUNT(*) $join WHERE p.商品名 NOT IN ('みかん', 'ぶどう')"
+    Check 'いずれでもない（改行区切り）' ((Msg) -eq "条件グループ: $want 件") "$(Msg) / $want"
+    Groups $qg @(, @('（全体）', 'OR'))
+    Conds $qg @( @('', '顧客.顧客名', '等しい', '佐藤花子'), @('', '注文.数量', '以上', '3') )
+    $null = F 'RunQueryNamed' '条件グループ'
+    $want = Query "SELECT COUNT(*) $join WHERE c.顧客名 = '佐藤花子' OR o.数量 >= 3"
+    Check '列をまたぐ OR' ((Msg) -eq "条件グループ: $want 件") "$(Msg) / $want"
+    Groups $qg @( @('（全体）', 'AND'), @('A-1', 'AND', '○') )
+    Conds $qg @( @('', '注文.数量', '以上', '1'), @('A-1', '顧客.顧客名', '等しい', '山田太郎'), @('A-1', '商品.商品名', '等しい', 'りんご') )
+    $want = Query "SELECT COUNT(*) $join WHERE o.数量 >= 1 AND NOT (c.顧客名 = '山田太郎' AND p.商品名 = 'りんご')"
+    $sqlg = F 'PreviewQuerySqlCore' $qg
+    Check '入れ子と否定（書いていない親の A は AND）' ($sqlg -like '*NOT ((*山田太郎*) AND (*りんご*))*') $sqlg
+    $null = F 'RunQueryNamed' '条件グループ'
+    Check '入れ子と否定の件数' ((Msg) -eq "条件グループ: $want 件") "$(Msg) / $want"
+    Groups $qg @(, @('（全体）', 'AND'))
+    Conds $qg @(, @('', '顧客.顧客名', '等しい', "x' OR 'a' = 'a"))
+    $sqlg = F 'PreviewQuerySqlCore' $qg
+    Check "値の ' は値のまま（SQL にならない）" ($sqlg -like "*= 'x'' OR ''a'' = ''a'*") $sqlg
+    $null = F 'RunQueryNamed' '条件グループ'
+    Check "値の ' の件数は 0" ((Msg) -eq '条件グループ: 0 件') (Msg)
+    Conds $qg @( @('', '', '式（そのまま）', '[注文].[数量] >= 2'), @('', '注文.数量', '式', 'Between 1 And 5') )
+    $null = F 'RunQueryNamed' '条件グループ'
+    $want = Query "SELECT COUNT(*) FROM 注文 WHERE 数量 >= 2 AND 数量 BETWEEN 1 AND 5"
+    Check '式（そのまま）' ((Msg) -eq "条件グループ: $want 件") "$(Msg) / $want"
+    Conds $qg @(, @('', '注文.数量', '範囲', '2', '3'))
+    $null = F 'RunQueryNamed' '条件グループ'
+    $want = Query "SELECT COUNT(*) FROM 注文 WHERE 数量 BETWEEN 2 AND 3"
+    Check '範囲' ((Msg) -eq "条件グループ: $want 件") "$(Msg) / $want"
+    Conds $qg @(, @('', '注文.数量', '等しい', 'abc'))
+    $null = F 'RunQueryNamed' '条件グループ'
+    $cr = (CondMark $qg '［条件］') + 2
+    Check '型に合わない値はエラー（赤いセル）' ((Msg) -like '*abc*数値ではありません*' -and $qg.Cells.Item($cr, 1).Interior.Color -eq 12632319) (Msg)
+    Conds $qg @(, @('', 'ないテーブル.x', '等しい', '1'))
+    $null = F 'RunQueryNamed' '条件グループ'
+    Check 'ない列はエラー' ((Msg) -like '*ないテーブル*') (Msg)
+    Conds $qg @(, @('', '注文.数量', 'くらべる', '1'))
+    $null = F 'RunQueryNamed' '条件グループ'
+    Check 'わからない比べ方はエラー' ((Msg) -like '*比べ方「くらべる」*') (Msg)
+    $null = F 'AddCondRowCore' $qg
+    $null = F 'AddCondGroupCore' $qg
+    Check '行を足す（左だけ。右のデザインは動かない）' ((CondMark $qg '［条件］') -eq $cr - 1 -and $qg.Range('H6').Text -eq '列' -and $qg.Range('I6').Text -eq '注文.注文ID') "$(CondMark $qg '［条件］')"
+    $qg = $null; Release
+    $null = F 'DeleteQueryCore' '条件グループ'
+    # 集計した列の条件は HAVING（表示名で指す）
+    Conds $q2 @(, @('', '注文数', '以上', '2'))
+    $want = Query "SELECT COUNT(*) FROM (SELECT 顧客ID FROM 注文 GROUP BY 顧客ID HAVING COUNT(*) >= 2)"
+    $sqlg = F 'PreviewQuerySqlCore' $q2
+    Check '集計した列の条件は HAVING' ($sqlg -like '*HAVING Count(*') $sqlg
+    $null = F 'RunQueryNamed' '顧客別の数量'
+    Check 'HAVING の件数' ((Msg) -eq "顧客別の数量: $want 件") "$(Msg) / $want"
+    Groups $q2 @(, @('（全体）', 'OR'))
+    Conds $q2 @( @('', '数量の合計', 'より大きい', '0'), @('', '顧客.顧客名', '等しい', '山田太郎') )
+    $null = F 'RunQueryNamed' '顧客別の数量'
+    Check 'OR に WHERE と HAVING を混ぜるとエラー' ((Msg) -like '*混ぜられません*') (Msg)
+    Groups $q2 @(, @('（全体）', 'AND'))
+    Conds $q2 @()
+    $null = F 'RunQueryNamed' '顧客別の数量'
     $null = F 'PreviewQuerySqlCore' $q1
     Check 'SQL を見る' ((Sh 'SQL').Range('B4').Text -like '*LEFT JOIN*') (Sh 'SQL').Range('B4').Text
     $null = F 'AddQueryCore' 'エラー'
     Grid (Sh 'Q_エラー') @(, @(, 'ないテーブル.x'))
     $null = F 'RunQueryNamed' 'エラー'
-    Check 'デザインのミスを見つける' ((Msg) -like '*B 列*ないテーブル*') (Msg)
+    Check 'デザインのミスを見つける' ((Msg) -like '*I 列*ないテーブル*') (Msg)
     $null = F 'DeleteQueryCore' 'エラー'
     Check 'クエリを削除' (-not (HasSheet $wb 'Q_エラー'))
     $null = F 'SaveQueryToDbCore' '注文一覧'
@@ -423,19 +527,20 @@ try {
     $r = NavRow 8 '注文一覧'
     Check '一覧に保存先' ($r -gt 0 -and $nav.Cells.Item($r, 9).Text -eq 'ブック・DB' -and $nav.Cells.Item($r, 10).Text -like '3 件*') "$r $($nav.Cells.Item($r, 9).Text) $($nav.Cells.Item($r, 10).Text)"
     Check '保存したクエリはテーブルに数えない' ($nav.Range('A2').Text -like '*3 テーブル・3 クエリ*') $nav.Range('A2').Text
+    $q1 = $null; Release
     $null = F 'DeleteQueryCore' '注文一覧'
     $null = F 'Excess_GoList'
     $r = NavRow 8 '注文一覧'
     Check 'シートを消しても DB のクエリは残る' (-not (HasSheet $wb 'Q_注文一覧') -and $r -gt 0 -and $nav.Cells.Item($r, 9).Text -eq 'DB') "$r"
-    $ok = $xl.Run("'$($wb.Name)'!Excess_OnDoubleClick", $nav, $nav.Cells.Item($r, 8))
+    $ok = $xl.Run("'$($wb.Name)'!FormTest_DoubleClick", $nav, $nav.Cells.Item($r, 8))
     Check 'DB のクエリを開く' ($ok -and (Msg) -eq '注文一覧: 3 件' -and (HasSheet $wb 'Q_注文一覧')) (Msg)
     $q1 = Sh 'Q_注文一覧'
-    Check '保存したときのデザインを戻す' ($q1.Range('B5').Text -eq '注文.注文ID' -and $q1.Range('B8').Text -eq '降順' -and $q1.Range('H5').Text -eq '[商品].[単価]*[注文].[数量]' -and $q1.Range('H6').Text -eq '金額' -and $q1.Range('B13').Text -like '*デザインを戻しました*' -and $q1.Range('H16').Text -eq '金額') "$($q1.Range('B5').Text) $($q1.Range('H6').Text) $($q1.Range('B13').Text)"
+    Check '保存したときのデザインを戻す' ($q1.Range('I6').Text -eq '注文.注文ID' -and $q1.Range('I9').Text -eq '降順' -and $q1.Range('O6').Text -eq '[商品].[単価]*[注文].[数量]' -and $q1.Range('O7').Text -eq '金額' -and $q1.Range('I13').Text -like '*デザインを戻しました*' -and $q1.Range('O14').Text -eq '金額') "$($q1.Range('I6').Text) $($q1.Range('O7').Text) $($q1.Range('I13').Text)"
     Check 'デザインの覚え書きは一覧に出さない' ((NavRow 2 'USysExcessQueries') -eq 0)
     Exec "CREATE VIEW 手作り AS SELECT 顧客名 FROM 顧客"
     $null = F 'OpenQueryNamed' '手作り'
     $qh = Sh 'Q_手作り'
-    Check 'デザインのないクエリは SQL を見せる' ((Msg) -eq '手作り: 2 件' -and $qh.Range('B5').Text -eq '' -and $qh.Range('B4').Text -like '*Excess のデザインがありません*' -and $qh.Range('A13').Text -eq 'DB の SQL' -and $qh.Range('B13').Text -like '*SELECT*顧客名*FROM*顧客*') "$(Msg) / $($qh.Range('B13').Text)"
+    Check 'デザインのないクエリは SQL を見せる' ((Msg) -eq '手作り: 2 件' -and $qh.Range('I6').Text -eq '' -and $qh.Range('A4').Text -like '*Excess のデザインがありません*' -and $qh.Range('H13').Text -eq 'DB の SQL' -and $qh.Range('I13').Text -like '*SELECT*顧客名*FROM*顧客*') "$(Msg) / $($qh.Range('I13').Text)"
     $null = F 'PreviewQuerySqlCore' $qh
     $sv = (Sh 'SQL').Range('B4').Text
     Check '［SQLを見る］は DB のクエリの中身を出す' ($sv -like '*顧客名*FROM*顧客*' -and $sv -notlike '*FROM `[手作り`]*' -and (Sh 'SQL').Range('B13').Text -like '*DB に保存されている中身*') $sv
@@ -444,7 +549,7 @@ try {
     Exec ("CREATE VIEW 長いSQL AS SELECT 顧客名 FROM 顧客 WHERE 顧客名 NOT IN (" + ($items -join ', ') + ")")
     $null = F 'OpenQueryNamed' '長いSQL'
     $ql = Sh 'Q_長いSQL'
-    Check '長い SQL のクエリを開く（13 行目は頭だけ）' ((Msg) -eq '長いSQL: 2 件' -and $ql.Range('B13').Text -like '*全文は［SQLを見る］*' -and $ql.Range('B13').Text.Length -lt 1000) "$(Msg) / $($ql.Range('B13').Text.Length)"
+    Check '長い SQL のクエリを開く（13 行目は頭だけ）' ((Msg) -eq '長いSQL: 2 件' -and $ql.Range('I13').Text -like '*全文は［SQLを見る］*' -and $ql.Range('I13').Text.Length -lt 1000) "$(Msg) / $($ql.Range('I13').Text.Length)"
     $null = F 'PreviewQuerySqlCore' $ql
     $s = Sh 'SQL'
     $all = [string]$s.Range('B4').Value2 + [string]$s.Range('L4').Value2 + [string]$s.Range('V4').Value2
@@ -461,7 +566,7 @@ try {
     Exec "CREATE VIEW 顧客別の数量 AS SELECT 顧客ID FROM 顧客"
     $null = F 'OpenQueryNamed' '顧客別の数量'
     $qk = Sh 'Q_顧客別の数量'
-    Check 'あとで SQL が変わったクエリはデザインを戻さない' ((Msg) -eq '顧客別の数量: 2 件' -and $qk.Range('B5').Text -eq '' -and $qk.Range('B4').Text -like '*SQL が変わっている*' -and $qk.Range('B13').Text -like '*顧客ID*') "$(Msg) / $($qk.Range('B4').Text)"
+    Check 'あとで SQL が変わったクエリはデザインを戻さない' ((Msg) -eq '顧客別の数量: 2 件' -and $qk.Range('I6').Text -eq '' -and $qk.Range('A4').Text -like '*SQL が変わっている*' -and $qk.Range('I13').Text -like '*顧客ID*') "$(Msg) / $($qk.Range('A4').Text)"
     $null = F 'DeleteQueryCore' '顧客別の数量'
     $null = F 'DeleteQueryCore' '顧客別の数量'
     Check 'DB から消すとデザインの覚え書きも消す' ((Query "SELECT COUNT(*) FROM USysExcessQueries WHERE 名前='顧客別の数量'") -eq 0 -and (Query "SELECT COUNT(*) FROM USysExcessQueries WHERE 名前='注文一覧'") -eq 1) (Msg)
@@ -469,6 +574,48 @@ try {
     Exec "DROP VIEW 手作り"
     $null = F 'RenameQueryCore' @('テスト条件', '山田さんの注文')
     Check 'クエリの名前を変える' ((HasSheet $wb 'Q_山田さんの注文') -and (Sh 'Q_山田さんの注文').Range('B1').Text -eq '山田さんの注文')
+    # 前の形のデザイン（DB に保存したもの）を開くと、条件を左の表へ移す
+    $null = F 'AddQueryCore' '旧形式'
+    Grid (Sh 'Q_旧形式') @( @(, '注文.注文ID'), @(, '顧客.顧客名') )
+    Conds (Sh 'Q_旧形式') @(, @('', '顧客.顧客名', '等しい', '山田太郎'))
+    $null = F 'SaveQueryToDbCore' '旧形式'
+    $old = (@('注文.注文ID', '', '', '', '', '', '', '') -join [char]11) + [char]12 + (@('顧客.顧客名', '', '', '', '', "= '山田太郎'", '', '') -join [char]11)
+    Exec ("UPDATE USysExcessQueries SET デザイン = '" + $old.Replace("'", "''") + "' WHERE 名前 = '旧形式'")
+    $null = F 'DeleteQueryCore' '旧形式'
+    $null = F 'OpenQueryNamed' '旧形式'
+    $qo = Sh 'Q_旧形式'
+    $cr = (CondMark $qo '［条件］') + 2
+    $want = Query "SELECT COUNT(*) FROM 注文 o INNER JOIN 顧客 c ON o.顧客ID = c.顧客ID WHERE c.顧客名 = '山田太郎'"
+    Check '前の形のデザインの条件を移す' ((Msg) -eq "旧形式: $want 件" -and $qo.Range('J6').Text -eq '顧客.顧客名' -and $qo.Cells.Item($cr, 2).Text -eq '顧客.顧客名' -and $qo.Cells.Item($cr, 3).Text -eq '等しい' -and $qo.Cells.Item($cr, 4).Text -eq '山田太郎') "$(Msg) / $($qo.Cells.Item($cr, 3).Text) $($qo.Cells.Item($cr, 4).Text)"
+    $qo = $null; Release
+    $null = F 'DeleteQueryCore' '旧形式'
+    $null = F 'DeleteQueryCore' '旧形式'
+    # 前の形のシート（B 列からのデザインに「条件」の行）を今の形に直す
+    $ow = $wb.Worksheets.Add()
+    $ow.Name = 'Q_旧シート'
+    $ow.Range('A1').Value2 = 'クエリ'; $ow.Range('B1').Value2 = '旧シート'
+    $i = 5; foreach ($lb in @('列', '表示名', '集計', '並べ替え', '並べ順', '条件', '非表示', 'メモ')) { $ow.Cells.Item($i, 1).Value2 = $lb; $i++ }
+    $ow.Range('B5').Value2 = '注文.注文ID'; $ow.Range('C5').Value2 = '顧客.顧客名'; $ow.Range('C10').Value2 = "<> '山田太郎'"
+    $null = F 'RunQueryNamed' '旧シート'
+    $cr = (CondMark $ow '［条件］') + 2
+    $want = Query "SELECT COUNT(*) FROM 注文 o INNER JOIN 顧客 c ON o.顧客ID = c.顧客ID WHERE c.顧客名 <> '山田太郎'"
+    Check '前の形のシートを今の形に直す' ((Msg) -eq "旧シート: $want 件" -and $ow.Range('H6').Text -eq '列' -and $ow.Range('I6').Text -eq '注文.注文ID' -and $ow.Cells.Item($cr, 3).Text -eq '等しくない') "$(Msg) / $($ow.Range('H6').Text)"
+    $ow = $null; Release
+    $null = F 'DeleteQueryCore' '旧シート'
+    # ひとつ前の形（右のデザインが 5 行目から、［列］の見出しなし）のシートも直す
+    $ov = $wb.Worksheets.Add()
+    $ov.Name = 'Q_前の配置'
+    $ov.Range('A1').Value2 = 'クエリ'; $ov.Range('B1').Value2 = '前の配置'
+    $ov.Range('H5').Value2 = '列'; $ov.Range('I5').Value2 = '注文.注文ID'; $ov.Range('J5').Value2 = '顧客.顧客名'
+    $ov.Range('A5').Value2 = '［グループ］'; $ov.Range('A7').Value2 = '（全体）'; $ov.Range('B7').Value2 = 'AND'
+    $ov.Range('A12').Value2 = '［条件］'
+    $ov.Range('B14').Value2 = '顧客.顧客名'; $ov.Range('C14').Value2 = '等しい'; $ov.Range('D14').Value2 = '山田太郎'
+    $null = F 'RunQueryNamed' '前の配置'
+    $cr = (CondMark $ov '［条件］') + 2
+    $want = Query "SELECT COUNT(*) FROM 注文 o INNER JOIN 顧客 c ON o.顧客ID = c.顧客ID WHERE c.顧客名 = '山田太郎'"
+    Check 'ひとつ前の配置のシートも直す' ((Msg) -eq "前の配置: $want 件" -and $ov.Range('H5').Text -eq '［列］' -and $ov.Range('J6').Text -eq '顧客.顧客名' -and $ov.Cells.Item($cr, 4).Text -eq '山田太郎' -and $ov.Range('J14').Text -eq '顧客名') "$(Msg) / $($ov.Range('J6').Text)"
+    $ov = $null; Release
+    $null = F 'DeleteQueryCore' '前の配置'
 
     Write-Host "[16] 画面（図形のレイアウトからユーザーフォーム）"
     $null = F 'FormTest_Open' @('顧客', '1')
@@ -530,14 +677,14 @@ try {
     $q3 = Sh 'Q_注文の確認'
     Grid $q3 @( @(, '注文.注文ID'), @(, '顧客.顧客名') )
     $null = F 'RunQueryNamed' '注文の確認'
-    $ok = $xl.Run("'$($wb.Name)'!Excess_OnDoubleClick", $q3, $q3.Range('C17'))
-    Check 'クエリ結果のダブルクリックで開く' ($ok -and (F 'FormTest_Table') -eq '注文' -and (F 'FormTest_Key') -eq [string]$q3.Range('B17').Value2) "$ok $(F 'FormTest_Table') $(F 'FormTest_Key')"
+    $ok = $xl.Run("'$($wb.Name)'!FormTest_DoubleClick", $q3, $q3.Range('J15'))
+    Check 'クエリ結果のダブルクリックで開く' ($ok -and (F 'FormTest_Table') -eq '注文' -and (F 'FormTest_Key') -eq [string]$q3.Range('I15').Value2) "$ok $(F 'FormTest_Table') $(F 'FormTest_Key')"
     $null = F 'FormTest_Close'
     $null = F 'ReloadTableCore' $tc
-    $ok = $xl.Run("'$($wb.Name)'!Excess_OnDoubleClick", $tc, $tc.Range('C14'))
+    $ok = $xl.Run("'$($wb.Name)'!FormTest_DoubleClick", $tc, $tc.Range('C14'))
     Check 'テーブルの主キーをダブルクリックで開く' ($ok -and (F 'FormTest_Table') -eq '顧客' -and (F 'FormTest_Key') -eq '1') "$ok"
     $null = F 'FormTest_Close'
-    $ok = $xl.Run("'$($wb.Name)'!Excess_OnDoubleClick", $tc, $tc.Range('D14'))
+    $ok = $xl.Run("'$($wb.Name)'!FormTest_DoubleClick", $tc, $tc.Range('D14'))
     Check 'ほかの列はふつうに編集' (-not $ok -and (F 'FormTest_Depth') -eq 0)
 
     Write-Host "[16-2] リンクのテーブル（別の accdb）"
@@ -599,11 +746,13 @@ try {
     Check 'サンプルができた' ((Msg) -like '*サンプルを作りました*' -and (Test-Path $smp)) (Msg)
     function SQuery($sql) { DbQ $smp $sql }
     $qa = Sh 'Q_案件一覧'
-    Check '案件一覧（完了を除き、ステータス順）' ($qa.Range('A3').Text -like '5 件*' -and $qa.Range('C17').Text -eq '工場IoT導入' -and $qa.Range('E17').Text -eq '高橋 健') "$($qa.Range('A3').Text) $($qa.Range('C17').Text) $($qa.Range('E17').Text)"
+    Check '案件一覧（完了を除き、ステータス順）' ($qa.Range('A3').Text -like '5 件*' -and $qa.Range('J15').Text -eq '工場IoT導入' -and $qa.Range('L15').Text -eq '高橋 健') "$($qa.Range('A3').Text) $($qa.Range('J15').Text) $($qa.Range('L15').Text)"
+    $qx = Sh 'Q_要注意の案件'
+    Check '要注意の案件（完了以外 かつ（優先度が高 または 期限が近い））' ($qx.Range('A3').Text -like '3 件*' -and $qx.Range('I15').Text -eq '3' -and $qx.Range('I16').Text -eq '1' -and $qx.Range('I17').Text -eq '6') "$($qx.Range('A3').Text) $($qx.Range('I15').Text) $($qx.Range('I16').Text) $($qx.Range('I17').Text)"
     $qs = Sh 'Q_ステータス別'
-    Check 'ステータス別' ($qs.Range('B17').Text -eq '新規' -and $qs.Range('B18').Text -eq '対応中' -and $qs.Range('C18').Value2 -eq 3 -and $qs.Range('B20').Text -eq '完了') "$($qs.Range('B17').Text) $($qs.Range('B18').Text) $($qs.Range('C18').Value2)"
+    Check 'ステータス別' ($qs.Range('I15').Text -eq '新規' -and $qs.Range('I16').Text -eq '対応中' -and $qs.Range('J16').Value2 -eq 3 -and $qs.Range('I18').Text -eq '完了') "$($qs.Range('I15').Text) $($qs.Range('I16').Text) $($qs.Range('J16').Value2)"
     $qh = Sh 'Q_対応履歴一覧'
-    Check '対応履歴一覧（3 テーブル先まで結合）' ($qh.Range('A3').Text -like '7 件*' -and $qh.Range('E17').Text -eq '山田工業株式会社' -and $qh.Range('F17').Text -eq '高橋 健') "$($qh.Range('A3').Text) $($qh.Range('E17').Text) $($qh.Range('F17').Text)"
+    Check '対応履歴一覧（3 テーブル先まで結合）' ($qh.Range('A3').Text -like '7 件*' -and $qh.Range('L15').Text -eq '山田工業株式会社' -and $qh.Range('M15').Text -eq '高橋 健') "$($qh.Range('A3').Text) $($qh.Range('L15').Text) $($qh.Range('M15').Text)"
     Check '画面レイアウト' ((HasSheet $wb 'L_案件') -and (HasSheet $wb 'L_顧客'))
     $null = F 'Excess_GoList'
     Check '一覧は新しい DB' ($nav.Range('A2').Text -like '*sample.accdb*5 テーブル*') $nav.Range('A2').Text
@@ -617,7 +766,7 @@ try {
     $tk.Range('H15').Value2 = '低'
     $null = F 'SaveTableDataCore' $tk
     Check 'サンプルのテーブルも保存できる' ((Msg) -like '*変更: 1 件*' -and (SQuery "SELECT 優先度 FROM [案件] WHERE 案件ID=2") -eq '低') (Msg)
-    $ok = $xl.Run("'$($wb.Name)'!Excess_OnDoubleClick", $qa, $qa.Range('D17'))
+    $ok = $xl.Run("'$($wb.Name)'!FormTest_DoubleClick", $qa, $qa.Range('K15'))
     Check '一覧から案件を開く' ($ok -and (F 'FormTest_Table') -eq '案件' -and (F 'FormTest_Key') -eq '2') "$(F 'FormTest_Table') $(F 'FormTest_Key')"
     Check '参照先は「キー : 名前」' ((F 'FormTest_Get' '顧客ID') -eq '2 : 山田工業株式会社' -and (F 'FormTest_Get' 'ステータス') -eq '新規') "$(F 'FormTest_Get' '顧客ID') / $(F 'FormTest_Get' 'ステータス')"
     Check '対応履歴の一覧' ((F 'FormTest_ListCount' '対応履歴') -eq 2 -and (F 'FormTest_ListText' @('対応履歴', 1, 3)) -eq '3 : 高橋 健') "$(F 'FormTest_ListCount' '対応履歴') $(F 'FormTest_ListText' @('対応履歴', 1, 3))"
@@ -733,7 +882,7 @@ try {
     $w4 = $xl.Workbooks.Open($t3q)
     $null = RunW $w4 'Excess_SetSilent' $true
     $qa4 = $w4.Worksheets.Item('Q_案件一覧')
-    Check 'クエリ結果は消えて、デザインは残る' ($qa4.Range('C17').Text -eq '' -and $qa4.Range('B5').Text -eq '案件.案件ID' -and -not (HasAction $qa4 'Excess_SaveQueryToDb')) "$($qa4.Range('C17').Text) $($qa4.Range('B5').Text)"
+    Check 'クエリ結果は消えて、デザインと条件は残る' ($qa4.Range('J15').Text -eq '' -and $qa4.Range('I6').Text -eq '案件.案件ID' -and $qa4.Cells.Item((CondMark $qa4 '［条件］') + 2, 2).Text -eq '案件.ステータス' -and -not (HasAction $qa4 'Excess_SaveQueryToDb')) "$($qa4.Range('J15').Text) $($qa4.Range('I6').Text)"
     $null = RunW $w4 'RunQueryNamed' '案件一覧'
     Check 'クエリは実行できる' ((MsgIn $w4) -eq '案件一覧: 6 件') (MsgIn $w4)
     $null = RunW $w4 'SaveQueryToDbCore' '案件一覧'
@@ -742,6 +891,40 @@ try {
     Check '画面は使える' ((RunW $w4 'FormTest_Get' '案件名') -eq '基幹システム更新')
     $null = RunW $w4 'FormTest_Close'
     $w4.Close($false)
+
+    Write-Host "[23] 結果を別シート（R_）"
+    $null = F 'OpenDatabaseAt' $smp
+    $null = F 'ResultToSheetCore' '案件一覧'
+    $r1 = Sh 'R_案件一覧'
+    $n = SQuery "SELECT COUNT(*) FROM [案件] WHERE ステータス <> '完了'"
+    Check '結果を別シートに' ((Msg) -eq "案件一覧: $n 件" -and $r1.Range('A1').Text -eq 'クエリの結果' -and $r1.Range('A5').Text -eq '案件ID' -and $r1.ListObjects.Count -eq 1 -and (HasAction $r1 'Excess_ResultRerun')) (Msg)
+    $null = $r1.ListObjects.Item(1).Range.AutoFilter(5, '対応中')
+    $null = F 'ResultToSheetCore' '案件一覧'
+    $vis = $r1.ListObjects.Item(1).Range.Columns.Item(1).SpecialCells(12).Count - 1
+    $want = SQuery "SELECT COUNT(*) FROM [案件] WHERE ステータス = '対応中'"
+    Check '再実行しても絞り込みは残る（テーブルのフィルター）' ($r1.ListObjects.Count -eq 1 -and $r1.ListObjects.Item(1).AutoFilter.Filters.Item(5).On -and $vis -eq $want) "$vis / $want"
+    $ok = $xl.Run("'$($wb.Name)'!FormTest_DoubleClick", $r1, $r1.Range('B6'))
+    Check 'R_ の行のダブルクリックで画面を開く' ($ok -and (F 'FormTest_Table') -eq '案件' -and (F 'FormTest_Key') -ne '') "$ok $(F 'FormTest_Table') $(F 'FormTest_Key')"
+    $null = F 'FormTest_Close'
+    $null = F 'Excess_GoList'
+    Check '別シートはクエリの一覧に出さない' (@(10..60 | Where-Object { $nav.Cells.Item($_, 8).Text -like '*案件一覧*' }).Count -eq 1)
+    $r1 = $null; Release
+    $null = F 'RenameQueryCore' @('案件一覧', '案件の一覧')
+    Check 'クエリの名前を変えると R_ も変わる' ((HasSheet $wb 'R_案件の一覧') -and -not (HasSheet $wb 'R_案件一覧') -and (Sh 'R_案件の一覧').Range('B1').Text -eq '案件の一覧')
+    # SQL と列の元は非表示のシート（_クエリ情報）に 1 クエリ 1 行（A 種類 Q/R、B クエリ名）
+    function InfoKinds($qn) {
+        $qi = $null; foreach ($w in $wb.Worksheets) { if ($w.Name -eq '_クエリ情報') { $qi = $w } }
+        if ($null -eq $qi) { return '(なし)' }
+        $v = $qi.Range('A1:B200').Value2; $k = @()
+        for ($i = 2; $i -le 200; $i++) { if ([string]$v[$i, 2] -eq $qn) { $k += [string]$v[$i, 1] } }
+        return (($k | Sort-Object) -join ',')
+    }
+    $qiVis = 0; foreach ($w in $wb.Worksheets) { if ($w.Name -eq '_クエリ情報') { $qiVis = $w.Visible } }
+    Check 'SQL と列の元は隠したシートに。名前を変えると行も付け替える' ($qiVis -eq 2 -and (InfoKinds '案件の一覧') -eq 'Q,R' -and (InfoKinds '案件一覧') -eq '')"$qiVis [$(InfoKinds '案件の一覧')] [$(InfoKinds '案件一覧')]"
+    Release
+    $null = F 'DeleteQueryCore' '案件の一覧'
+    Check 'クエリのシートを消すと R_ も消える' (-not (HasSheet $wb 'Q_案件の一覧') -and -not (HasSheet $wb 'R_案件の一覧'))
+    Check '消すとしまってある行も消える' ((InfoKinds '案件の一覧') -eq '') "[$(InfoKinds '案件の一覧')]"
 
     $wb.Close($false)
 }
