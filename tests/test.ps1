@@ -439,6 +439,22 @@ try {
     $null = F 'PreviewQuerySqlCore' $qh
     $sv = (Sh 'SQL').Range('B4').Text
     Check '［SQLを見る］は DB のクエリの中身を出す' ($sv -like '*顧客名*FROM*顧客*' -and $sv -notlike '*FROM `[手作り`]*' -and (Sh 'SQL').Range('B13').Text -like '*DB に保存されている中身*') $sv
+    # 1 セルに入らない（32,767 字を超える）SQL
+    $items = 1..3500 | ForEach-Object { "'kk" + $_.ToString('0000000') + "'" }
+    Exec ("CREATE VIEW 長いSQL AS SELECT 顧客名 FROM 顧客 WHERE 顧客名 NOT IN (" + ($items -join ', ') + ")")
+    $null = F 'OpenQueryNamed' '長いSQL'
+    $ql = Sh 'Q_長いSQL'
+    Check '長い SQL のクエリを開く（13 行目は頭だけ）' ((Msg) -eq '長いSQL: 2 件' -and $ql.Range('B13').Text -like '*全文は［SQLを見る］*' -and $ql.Range('B13').Text.Length -lt 1000) "$(Msg) / $($ql.Range('B13').Text.Length)"
+    $null = F 'PreviewQuerySqlCore' $ql
+    $s = Sh 'SQL'
+    $all = [string]$s.Range('B4').Value2 + [string]$s.Range('L4').Value2 + [string]$s.Range('V4').Value2
+    Check '長い SQL は SQL シートの枠を分けて全部出す' ($s.Range('L4').Text.Length -gt 0 -and $all.Length -gt 45000 -and $all -like '*kk0003500*' -and $s.Range('L3').Text -like 'SQL の続き*') "$($all.Length)"
+    $null = F 'Excess_RunSql'
+    Check '分けた SQL をつないで実行' ($s.Range('B13').Text -like '2 件*') $s.Range('B13').Text
+    $null = F 'PreviewQuerySqlCore' $qh
+    Check '短い SQL では続きの枠を消す' ($s.Range('L4').Text -eq '' -and $s.Range('L3').Text -eq '' -and $s.Range('B4').Text -like '*顧客名*') $s.Range('L4').Text
+    $null = F 'DeleteQueryCore' '長いSQL'
+    Exec "DROP VIEW 長いSQL"
     $null = F 'SaveQueryToDbCore' '顧客別の数量'
     $null = F 'DeleteQueryCore' '顧客別の数量'
     Exec "DROP VIEW 顧客別の数量"

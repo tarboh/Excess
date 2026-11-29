@@ -64,6 +64,7 @@ Public Const CLR_BUTTON As Long = &HA0612E      ' ボタン（青）
 Public Const CLR_BUTTON_DANGER As Long = &H3F3FC0
 Public Const CLR_BUTTON_SUB As Long = &H6E6E6E  ' ボタン（灰）
 Public Const CLR_BUTTON_FORM As Long = &H8FBF&  ' ボタン（画面）
+Public Const CELL_TEXT_MAX As Long = 32000      ' 1 セルに入れる文字の上限（Excel は 32,767 字まで）
 
 ' True のとき MsgBox を出さない（自動テスト用）
 Public g_Silent As Boolean
@@ -108,7 +109,8 @@ Public Sub WriteLog(ByVal kind As String, ByVal text As String)
     If r < 2 Then r = 2
     ws.Cells(r, 1).Value = Now
     ws.Cells(r, 2).Value = kind
-    ws.Cells(r, 3).Value = "'" & Left$(text, 32000)
+    If Len(text) > CELL_TEXT_MAX Then text = Left$(text, CELL_TEXT_MAX) & " …（以下略。全 " & Format$(Len(text), "#,##0") & " 字）"
+    ws.Cells(r, 3).Value = "'" & text
 End Sub
 
 '------------------------------------------------------------------------------
@@ -276,6 +278,42 @@ Public Function JoinCollection(ByVal c As Collection, ByVal sep As String, Optio
         s = s & CStr(v)
     Next
     JoinCollection = s
+End Function
+
+'------------------------------------------------------------------------------
+' 1 セルに入る文字数には上限（32,767 字）があるので、長い文字は何セルかに分けて入れる
+'   SplitForCells: なるべく改行のところで切り分ける（そのままつなげば元に戻る）
+'   PutTextInRow / GetTextFromRow: r 行の c0 列から右へ続けて入れる・つないで読む
+'------------------------------------------------------------------------------
+Public Function SplitForCells(ByVal s As String, Optional ByVal maxLen As Long = CELL_TEXT_MAX) As Collection
+    Dim c As New Collection, cut As Long
+    Do While Len(s) > maxLen
+        cut = InStrRev(Left$(s, maxLen), vbLf)
+        If cut < maxLen \ 2 Then cut = maxLen
+        c.Add Left$(s, cut)
+        s = Mid$(s, cut + 1)
+    Loop
+    If Len(s) > 0 Or c.Count = 0 Then c.Add s
+    Set SplitForCells = c
+End Function
+
+Public Sub PutTextInRow(ByVal ws As Worksheet, ByVal r As Long, ByVal c0 As Long, ByVal s As String)
+    Dim part As Variant, c As Long
+    c = c0
+    For Each part In SplitForCells(s)
+        ws.Cells(r, c).Value = "'" & part
+        c = c + 1
+    Next
+End Sub
+
+Public Function GetTextFromRow(ByVal ws As Worksheet, ByVal r As Long, ByVal c0 As Long) As String
+    Dim c As Long, s As String
+    c = c0
+    Do While Len(CStr(ws.Cells(r, c).Value)) > 0
+        s = s & CStr(ws.Cells(r, c).Value)
+        c = c + 1
+    Loop
+    GetTextFromRow = s
 End Function
 
 Public Sub BeginBusy()

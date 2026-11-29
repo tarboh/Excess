@@ -31,10 +31,62 @@ EH:
     Notify "SQL の実行でエラーが起きました。" & vbCrLf & ehMsg, vbExclamation
 End Sub
 
-' B4 の SQL（前後の空白・改行・最後の ; を除く）
+'------------------------------------------------------------------------------
+' SQL の枠。1 セルには 32,767 字までしか入らないので、長い SQL は右の枠へ続ける
+'   （B4 → L4 → V4 の順につなげて 1 つの SQL として読む。Access のクエリの上限 64,000 字より多く入る）
+'------------------------------------------------------------------------------
+Private Function SqlBoxes() As Variant
+    SqlBoxes = Array("B4:J11", "L4:T11", "V4:AD11")
+End Function
+
+Public Sub FormatSqlBox(ByVal ws As Worksheet, ByVal i As Long)
+    With ws.Range(SqlBoxes()(i))
+        .Merge
+        .WrapText = True
+        .VerticalAlignment = xlTop
+        .Interior.Color = CLR_INPUT
+        .Borders.LineStyle = xlContinuous
+        .Borders.Color = RGB(200, 200, 200)
+        .Font.Name = "Consolas"
+        .NumberFormat = "@"
+    End With
+    If i > 0 Then
+        With ws.Range(SqlBoxes()(i)).Cells(1, 1).Offset(-1, 0)
+            .Value = "SQL の続き（" & (i + 1) & "）"
+            .Font.Size = 9
+            .Font.Color = RGB(110, 110, 110)
+        End With
+    End If
+End Sub
+
+' SQL を枠に入れる（長ければ続きの枠を作って分けて入れる）
+Public Sub PutSheetSql(ByVal ws As Worksheet, ByVal sql As String)
+    Dim parts As Collection, boxes As Variant, i As Long
+    boxes = SqlBoxes()
+    Set parts = SplitForCells(sql)
+    If parts.Count > UBound(boxes) + 1 Then
+        Err.Raise vbObjectError + 3101, "Excess", "SQL が長すぎて SQL シートに入りません（" & Format$(Len(sql), "#,##0") & " 字）。"
+    End If
+    For i = 1 To UBound(boxes)
+        With ws.Range(boxes(i))
+            .UnMerge
+            .Clear
+            .Cells(1, 1).Offset(-1, 0).Clear
+        End With
+    Next
+    For i = 1 To parts.Count
+        If i > 1 Then FormatSqlBox ws, i - 1
+        ws.Range(boxes(i - 1)).Cells(1, 1).Value = parts(i)
+    Next
+End Sub
+
+' 枠の SQL をつないだもの（前後の空白・改行・最後の ; を除く）
 Private Function SheetSql(ByVal ws As Worksheet) As String
-    Dim sql As String
-    sql = Trim$(CStr(ws.Range(SQL_TEXT_CELL).Value))
+    Dim sql As String, b As Variant
+    For Each b In SqlBoxes()
+        sql = sql & CStr(ws.Range(b).Cells(1, 1).Value)
+    Next
+    sql = Trim$(sql)
     Do While Right$(sql, 1) = ";" Or Right$(sql, 1) = vbLf Or Right$(sql, 1) = vbCr
         sql = Trim$(Left$(sql, Len(sql) - 1))
     Loop

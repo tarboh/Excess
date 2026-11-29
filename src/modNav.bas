@@ -1033,9 +1033,9 @@ Private Sub BuildSqlSheet(ByVal ws As Worksheet)
     ws.Tab.Color = RGB(165, 105, 189)
     If CanRunAnySql() Then
         Title ws, "SQL", "B4 に SQL を 1 文書いて［実行］。SELECT は下に結果が出ます。INSERT / UPDATE / DELETE / CREATE なども実行できます。" & _
-                         "［DBに保存］で SELECT 文を DB のクエリとして残せます。"
+                         "［DBに保存］で SELECT 文を DB のクエリとして残せます。32,000 字を超える SQL は右の枠（L4・V4）に分けて入れます。"
     Else
-        Title ws, "SQL", "B4 に SELECT 文を 1 つ書いて［実行］。下に結果が出ます（この版では SELECT だけ実行できます）。"
+        Title ws, "SQL", "B4 に SELECT 文を 1 つ書いて［実行］。下に結果が出ます（この版では SELECT だけ実行できます）。32,000 字を超える SQL は右の枠（L4・V4）に分けて入れます。"
     End If
     ws.Columns(1).ColumnWidth = 14
     ws.Rows(3).RowHeight = 28
@@ -1049,16 +1049,7 @@ Private Sub BuildSqlSheet(ByVal ws As Worksheet)
     End If
     ws.Range("A4").Value = "SQL"
     ws.Range("A4").Font.Bold = True
-    With ws.Range("B4:J11")
-        .Merge
-        .WrapText = True
-        .VerticalAlignment = xlTop
-        .Interior.Color = CLR_INPUT
-        .Borders.LineStyle = xlContinuous
-        .Borders.Color = RGB(200, 200, 200)
-        .Font.Name = "Consolas"
-        .NumberFormat = "@"
-    End With
+    FormatSqlBox ws, 0
     ws.Range("A13").Value = "結果"
     ws.Range("A13").Font.Bold = True
 End Sub

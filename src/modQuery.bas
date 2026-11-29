@@ -149,7 +149,7 @@ Public Function CreateQuerySheet(ByVal qn As String, ByVal cols As Collection, O
     End With
     If Not cols Is Nothing Then WriteQueryGrid ws, cols
 
-    ws.Cells(QR_SQL_ROW, 1).Value = "'" & sql
+    PutTextInRow ws, QR_SQL_ROW, 1, sql          ' 長い SQL は右のセルへ続ける
     ws.Rows(QR_SQL_ROW).Hidden = True
     ws.Rows(QR_SRC_ROW).Hidden = True
     ws.Range("A3").Value = "［実行］で結果を出します"
@@ -218,7 +218,7 @@ Public Function RunQueryNamed(ByVal qn As String) As Boolean
     End If
     If items.Count = 0 Then
         ' デザインが空なら、前に使った SQL（DB のクエリを開いたときなど）
-        sql = CStr(ws.Cells(QR_SQL_ROW, 1).Value)
+        sql = GetTextFromRow(ws, QR_SQL_ROW, 1)
         If Len(sql) = 0 Then
             CloseConn cn
             EndBusy
@@ -380,15 +380,27 @@ Private Function SheetFromDbQuery(ByVal cn As Object, ByVal qn As String) As Wor
         ws.Cells(QR_DBSQL_ROW, 1).Font.Color = RGB(64, 64, 64)
         ws.Cells(QR_DBSQL_ROW, 1).Interior.Color = CLR_LABEL
         With ws.Cells(QR_DBSQL_ROW, QG_COL0)
-            .Value = "'" & IIf(Len(viewSql) > 0, viewSql, "（SQL を読めませんでした）")
             .Font.Size = 9
             .Font.Name = "Consolas"
             .Font.Color = RGB(64, 64, 64)
             .WrapText = False
         End With
+        If Len(viewSql) > 0 Then ShowDbSql ws, viewSql Else ws.Cells(QR_DBSQL_ROW, QG_COL0).Value = "（SQL を読めませんでした）"
     End If
     Set SheetFromDbQuery = ws
 End Function
+
+' 13 行目に DB の SQL を 1 行にして見せる（長いものは頭だけ。全文は［SQLを見る］で SQL シートに出す）
+Private Sub ShowDbSql(ByVal ws As Worksheet, ByVal sql As String)
+    Const MAX_SHOW As Long = 500
+    sql = Replace(Replace(Replace(sql, vbCr, " "), vbLf, " "), vbTab, " ")
+    Do While InStr(sql, "  ") > 0
+        sql = Replace(sql, "  ", " ")
+    Loop
+    sql = Trim$(sql)
+    If Len(sql) > MAX_SHOW Then sql = Left$(sql, MAX_SHOW) & " …（全 " & Format$(Len(sql), "#,##0") & " 字。全文は［SQLを見る］で SQL シートに出します）"
+    ws.Cells(QR_DBSQL_ROW, QG_COL0).Value = "'" & sql
+End Sub
 
 ' SQL を「SQL」シートに出す（そこで手直しして実行もできる）
 Public Sub Excess_PreviewQuerySql()
@@ -411,9 +423,9 @@ Public Function PreviewQuerySqlCore(ByVal ws As Worksheet) As String
         dbSql = ViewSqlText(cn, qn)
         If Len(dbSql) > 0 Then
             sql = dbSql
-            ws.Cells(QR_DBSQL_ROW, QG_COL0).Value = "'" & dbSql     ' 13 行目も今の中身にそろえる
+            ShowDbSql ws, dbSql                 ' 13 行目も今の中身にそろえる
         Else
-            sql = CStr(ws.Cells(QR_SQL_ROW, 1).Value)
+            sql = GetTextFromRow(ws, QR_SQL_ROW, 1)
         End If
     End If
     CloseConn cn
@@ -423,7 +435,7 @@ Public Function PreviewQuerySqlCore(ByVal ws As Worksheet) As String
     End If
     If Len(sql) = 0 Then Notify "クエリ「" & qn & "」に列がありません。「列」の行に テーブル.列 を書いてください。", vbExclamation: Exit Function
     With GetSheet(SH_SQL)
-        .Range(SQL_TEXT_CELL).Value = sql
+        PutSheetSql GetSheet(SH_SQL), sql
         ClearSqlResult GetSheet(SH_SQL)
         .Range(SQL_STATUS_CELL).Value = "クエリ「" & qn & "」の SQL です" & IIf(Len(dbSql) > 0, "（DB に保存されている中身）", "") & "。［実行］で結果を見られます。"
         .Activate
@@ -937,7 +949,7 @@ Private Sub WriteQueryResult(ByVal cn As Object, ByVal ws As Worksheet, ByVal qn
 
     If ws.AutoFilterMode Then ws.AutoFilterMode = False
     ws.Range(ws.Cells(QR_SQL_ROW, 1), ws.Cells(ws.Rows.Count, ws.Columns.Count)).Clear
-    ws.Cells(QR_SQL_ROW, 1).Value = "'" & sql
+    PutTextInRow ws, QR_SQL_ROW, 1, sql
     ws.Cells(QR_HEAD_ROW, 1).Value = "結果"
     ws.Cells(QR_HEAD_ROW, 1).Font.Bold = True
 
