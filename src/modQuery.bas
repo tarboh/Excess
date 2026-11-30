@@ -2,44 +2,30 @@ Attribute VB_Name = "modQuery"
 '==============================================================================
 ' Excess - クエリのシート（Q_クエリ名）と、結果を出す別シート（R_クエリ名）
 '
-'   左（A～F 列）が条件、右（H 列が見出し、I 列から）がデザインと結果。
-'   条件は下へ伸び、結果も下へ伸びる。左右で行を共有するので、Q_ シートの
-'   結果にはオートフィルターを付けない（絞って眺めたいときは［結果を別シートに］。
-'   R_ シートでは結果を Excel のテーブルにする）。
-'
-'   右のデザイン（Access のデザイングリッドと同じく、シートの 1 列が結果の 1 列）:
-'        5 ［列］ / 6 列 / 7 表示名 / 8 集計 / 9 並べ替え / 10 並べ順 / 11 非表示 / 12 メモ
-'        13 DB の SQL（DB だけのクエリのとき） / 14 結果の見出し / 15～ 結果
-'   ウィンドウ枠は結果の見出しまで（1～14 行と A～H 列）を固定する。
-'   左の条件は modQueryCond（［グループ］と［条件］の 2 つの表）。
+'   左（A～F 列）が SQL を組む表、右（H 列から）が結果。
+'   左の表は上から［列］（SELECT）・［結合］（FROM。実行のたびに Excess が書き出す）・
+'   ［グループ］［条件］（WHERE / HAVING）・［並べ替え］（ORDER BY）。どれも下へ伸びる（modQueryCond）。
+'   右は 5 行目が DB の SQL（DB だけのクエリのとき）、6 行目が結果の見出し、7 行目から結果。
+'   左右で行を共有するので、Q_ シートの結果にはオートフィルターを付けない（絞って眺めたいときは
+'   ［結果を別シートに］。R_ シートでは結果を Excel のテーブルにする）。
+'   ウィンドウ枠は結果の見出しまで（1～6 行と A～G 列）を固定する。
 '   「テーブル.列」を並べると、テーブル同士のリレーション（外部キー）をたどって
-'   LEFT JOIN を自動で組み立てる（条件だけに出てくるテーブルも結合に入れる）。
+'   LEFT JOIN を自動で組み立てる（条件や並べ替えだけに出てくるテーブルも結合に入れる）。
 '
 '   SQL と各列の元（テーブル.列）は、非表示のシート「_クエリ情報」にしまう（下の SH_QINFO）。
 '==============================================================================
 Option Explicit
-
-Public Const QG_MARK As Long = 5        ' ［列］の見出し（左の［グループ］と同じ行）
-Public Const QG_SRC As Long = 6
-Public Const QG_LABEL As Long = 7
-Public Const QG_AGG As Long = 8
-Public Const QG_SORT As Long = 9
-Public Const QG_SORTNO As Long = 10
-Public Const QG_HIDE As Long = 11
-Public Const QG_NOTE As Long = 12
-Public Const QG_HEADCOL As Long = 8      ' H: デザインの見出し
-Public Const QG_COL0 As Long = 9         ' I: デザインの最初の列
-Private Const QG_NCOLS As Long = 30
 
 Public Const AGG_GROUP As String = "グループ化"
 Public Const AGG_LIST As String = "グループ化,合計,平均,件数,最大,最小"
 Public Const SORT_ASC As String = "昇順"
 Public Const SORT_DESC As String = "降順"
 
-Public Const QR_DBSQL_ROW As Long = 13   ' DB のクエリを開いたとき: 戻したデザインの説明か、DB の SQL
-Public Const QR_HEAD_ROW As Long = 14
-Public Const QR_FIRST_ROW As Long = 15
-Public Const QR_COL0 As Long = 9
+Public Const QL_TOP As Long = 5          ' 左の表の始まり（［列］の見出し）
+Public Const QR_DBSQL_ROW As Long = 5    ' 右: DB のクエリを開いたとき、H に「DB の SQL」、I に SQL（デザインを戻したときはその説明）
+Public Const QR_HEAD_ROW As Long = 6     ' 右: 結果の見出し
+Public Const QR_FIRST_ROW As Long = 7
+Public Const QR_COL0 As Long = 8         ' H: 結果の最初の列
 Private Const QR_MAX_ROWS As Long = 100000
 
 ' SQL と各列の元は、非表示のシート「_クエリ情報」に 1 クエリ 1 行でしまう
@@ -63,7 +49,8 @@ Public Const NM_COLLIST As String = "Excess_ColList"
 Public Const QDESIGN_TABLE As String = "USysExcessQueries"   ' DB に保存したクエリのデザインを覚えておくテーブル
 Private Const GRID_COL_SEP As String = vbFormFeed            ' デザインを文字にするときの行の区切り（Chr(12)）
 Private Const GRID_CELL_SEP As String = vbVerticalTab        ' セルの区切り（Chr(11)）
-Private Const DESIGN_V2 As String = "EXQ2"                   ' 今の形のデザインの印（印がなければ前の形）
+Private Const DESIGN_V2 As String = "EXQ2"                   ' 右に横のデザインがあったころの印（印がなければその前の形）
+Private Const DESIGN_V3 As String = "EXQ3"                   ' 今の形のデザインの印
 
 Public Function QuerySheetName(ByVal qn As String) As String
     QuerySheetName = SafeSheetName(QUERY_PREFIX & qn)
@@ -263,25 +250,36 @@ Public Function ResultLayout(ByVal ws As Worksheet, ByRef headRow As Long, ByRef
     End If
 End Function
 
-' Q_ シートの結果を消す（右の結果と列の元。デザイン・条件・SQL は残す）
+' Q_ シートの結果を消す（右の結果と列の元。左の表・SQL は残す）
 Public Sub ClearQueryResult(ByVal ws As Worksheet)
+    Dim lastR As Long, lastC As Long
     If ws.AutoFilterMode Then ws.AutoFilterMode = False
-    ws.Range(ws.Cells(QR_HEAD_ROW, QG_HEADCOL), ws.Cells(ws.Rows.Count, ws.Columns.Count)).Clear
-    ws.Cells(QR_HEAD_ROW, QG_HEADCOL).Value = "結果"
-    ws.Cells(QR_HEAD_ROW, QG_HEADCOL).Font.Bold = True
+    With ws.UsedRange
+        lastR = .Row + .Rows.Count - 1
+        lastC = .Column + .Columns.Count - 1
+    End With
+    If lastR >= QR_HEAD_ROW And lastC >= QR_COL0 Then
+        With ws.Range(ws.Cells(QR_HEAD_ROW, QR_COL0), ws.Cells(lastR, lastC))
+            .Clear
+            .Font.Name = "Meiryo UI"          ' Clear で既定の字に戻ると行が高くなり、左の表とボタンがずれる
+            .Font.Size = 10
+        End With
+    End If
     WriteQueryInfo ws, "", QuerySqlOf(ws)
 End Sub
 
 '==============================================================================
 ' クエリのシートを作る
-'   cols  : 列ごとの Array(列, 表示名, 集計, 並べ替え, 並べ順, 非表示, メモ)（Nothing なら空）
+'   cols  : Array(列, 表示名, 集計, メモ)
 '   groups: Array(グループ, つなぎ方, 否定, メモ)
 '   conds : Array(グループ, 列, 比べ方, 値, 値（まで）, メモ)
+'   joins : Array(テーブル, ON)
+'   sorts : Array(列, 向き, メモ)
 '==============================================================================
 Public Function CreateQuerySheet(ByVal qn As String, ByVal cols As Collection, Optional ByVal groups As Collection = Nothing, _
                                  Optional ByVal conds As Collection = Nothing, Optional ByVal sql As String = "", _
-                                 Optional ByVal joins As Collection = Nothing) As Worksheet
-    Dim ws As Worksheet, labels As Variant, i As Long, x As Single, prev As Object, w As Variant
+                                 Optional ByVal joins As Collection = Nothing, Optional ByVal sorts As Collection = Nothing) As Worksheet
+    Dim ws As Worksheet, i As Long, x As Single, prev As Object, w As Variant
     Set prev = ActiveSheet
     Set ws = FindQuerySheet(qn)
     If ws Is Nothing Then
@@ -301,11 +299,11 @@ Public Function CreateQuerySheet(ByVal qn As String, ByVal cols As Collection, O
     ws.Cells.Font.Size = 10
     ws.Tab.Color = RGB(91, 155, 213)
     i = 1
-    For Each w In Array(10, 16, 11, 16, 9, 10, 1.5, 9)        ' A～F 条件、G すき間、H 見出し
+    For Each w In Array(10, 20, 11, 16, 9, 10, 1.5)          ' A～F 左の表、G すき間
         ws.Columns(i).ColumnWidth = w
         i = i + 1
     Next
-    ws.Range(ws.Columns(QG_COL0), ws.Columns(QG_COL0 + QG_NCOLS)).ColumnWidth = 16
+    ws.Range(ws.Columns(QR_COL0), ws.Columns(QR_COL0 + 30)).ColumnWidth = 16
 
     ws.Range("A1").Value = "クエリ"
     ws.Range("A1").Font.Color = RGB(128, 128, 128)
@@ -316,54 +314,15 @@ Public Function CreateQuerySheet(ByVal qn As String, ByVal cols As Collection, O
     ws.Rows(1).RowHeight = 26
     ws.Rows(2).RowHeight = 28                 ' 行の高さはボタンを置く前に決める（ボタンはセルと一緒に動かない）
 
-    ws.Range("A3").Value = "［実行］で結果を出します"
+    ws.Range("A3").Value = "［実行］で右に結果を出します"
     ws.Range("A3").Font.Color = RGB(110, 110, 110)
     ws.Range("A3").Font.Size = 9
-    ws.Range("A4").Value = "左で条件、右で列を組みます。右の「列」に「テーブル.列」を並べると、リレーションをたどってテーブルを自動で結合します（使った結合は左下の［結合］に出ます）。" & _
+    ws.Range("A4").Value = "左の表で SQL を組みます。［列］に「テーブル.列」を並べると、リレーションをたどってテーブルを自動で結合します（使った結合は［列］の下の［結合］に出ます）。" & _
                            "条件の値は列の型に合わせて Excess が SQL にします（文字を ' で囲むなどは要りません）。"
     ws.Range("A4").Font.Size = 8
     ws.Range("A4").Font.Color = RGB(128, 128, 128)
 
-    ' 右: デザイン
-    ws.Cells(QG_MARK, QG_HEADCOL).Value = "［列］"
-    ws.Cells(QG_MARK, QG_HEADCOL).Font.Bold = True
-    labels = Array("列", "表示名", "集計", "並べ替え", "並べ順", "非表示", "メモ")
-    For i = 0 To UBound(labels)
-        ws.Cells(QG_SRC + i, QG_HEADCOL).Value = labels(i)
-    Next
-    With ws.Range(ws.Cells(QG_SRC, QG_HEADCOL), ws.Cells(QG_NOTE, QG_HEADCOL))
-        .Interior.Color = CLR_LABEL
-        .Font.Size = 9
-        .Font.Color = RGB(64, 64, 64)
-    End With
-    ws.Cells(QG_SRC, QG_HEADCOL).Font.Bold = True
-    With ws.Range(ws.Cells(QG_SRC, QG_COL0), ws.Cells(QG_NOTE, QG_COL0 + QG_NCOLS))
-        .NumberFormat = "@"
-        .Borders.LineStyle = xlContinuous
-        .Borders.Color = RGB(220, 220, 220)
-        .Font.Size = 9
-    End With
-    ws.Range(ws.Cells(QG_SRC, QG_COL0), ws.Cells(QG_SRC, QG_COL0 + QG_NCOLS)).Interior.Color = CLR_INPUT
-    ws.Range(ws.Cells(QG_SRC, QG_COL0), ws.Cells(QG_SRC, QG_COL0 + QG_NCOLS)).Font.Bold = True
-    With ws.Range(ws.Cells(QG_SRC, QG_COL0), ws.Cells(QG_SRC, QG_COL0 + QG_NCOLS)).Validation
-        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertInformation, Formula1:="=" & NM_COLLIST
-        .ShowError = False
-    End With
-    ws.Range(ws.Cells(QG_AGG, QG_COL0), ws.Cells(QG_AGG, QG_COL0 + QG_NCOLS)).Validation.Add _
-        Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:=AGG_LIST
-    ws.Range(ws.Cells(QG_SORT, QG_COL0), ws.Cells(QG_SORT, QG_COL0 + QG_NCOLS)).Validation.Add _
-        Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:=SORT_ASC & "," & SORT_DESC
-    With ws.Range(ws.Cells(QG_HIDE, QG_COL0), ws.Cells(QG_HIDE, QG_COL0 + QG_NCOLS))
-        .Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertWarning, Formula1:="○"
-        .HorizontalAlignment = xlCenter
-    End With
-    If Not cols Is Nothing Then WriteQueryGrid ws, cols
-
-    ' 左: 条件
-    WriteCondTables ws, QG_MARK, groups, conds, joins
-
-    ws.Cells(QR_HEAD_ROW, QG_HEADCOL).Value = "結果"
-    ws.Cells(QR_HEAD_ROW, QG_HEADCOL).Font.Bold = True
+    WriteQueryTables ws, QL_TOP, cols, groups, conds, sorts, joins
     PutQueryMeta ws, sql, Nothing
 
     x = PlaceButton(ws, "実行", "Excess_RunQuery", ws.Range("A2"), 70, 2)
@@ -372,8 +331,7 @@ Public Function CreateQuerySheet(ByVal qn As String, ByVal cols As Collection, O
     If CanCreateTables() Then x = PlaceButton(ws, "DBに保存", "Excess_SaveQueryToDb", ws.Range("A2"), 80, x, CLR_BUTTON_SUB)
     x = PlaceButton(ws, "一覧へ", "Excess_GoList", ws.Range("A2"), 64, x + 10, CLR_BUTTON_SUB)
 
-    ' 上のボタンと左の条件を固定する（結果を右・下へ動かしても条件が見える）
-    PlaceCondButtons ws
+    ' 上のボタンと左の表を固定する（結果を右・下へ動かしても左の表が見える）
     ws.Activate
     ApplyQueryFreeze ws
     If Not prev Is Nothing Then
@@ -390,30 +348,44 @@ Private Sub ApplyQueryFreeze(ByVal ws As Worksheet)
     ActiveWindow.FreezePanes = False
     ActiveWindow.ScrollRow = 1
     ActiveWindow.ScrollColumn = 1
-    ws.Cells(QR_FIRST_ROW, QG_COL0).Select       ' 1～14 行（ボタン・デザイン・結果の見出し）と A～H 列を固定
+    ws.Cells(QR_FIRST_ROW, QR_COL0).Select       ' 1～6 行（ボタン・結果の見出し）と A～G 列（左の表）を固定
     ActiveWindow.FreezePanes = True
     ActiveWindow.DisplayGridlines = True
 End Sub
 
-' デザインに列を書く
-Public Sub WriteQueryGrid(ByVal ws As Worksheet, ByVal cols As Collection)
-    Dim i As Long, k As Long, a As Variant
-    i = 0
-    For Each a In cols
-        For k = 0 To QG_NOTE - QG_SRC
-            If k <= UBound(a) Then
-                If Len(CStr(a(k))) > 0 Then ws.Cells(QG_SRC + k, QG_COL0 + i).Value = CStr(a(k))
-            End If
-        Next
-        i = i + 1
+' ［列］の表に「列」が書いてあるか
+Public Function HasQueryColumns(ByVal ws As Worksheet) As Boolean
+    Dim f As Long, l As Long, r As Long
+    If Not SectionRows(ws, QC_COLS_MARK, f, l) Then Exit Function
+    For r = f To l
+        If Len(CellStr(ws.Cells(r, 2).Value)) > 0 Then HasQueryColumns = True: Exit Function
     Next
+End Function
+
+' 右の 5 行目に DB の SQL（など）を見せる
+Private Sub PutDbSqlRow(ByVal ws As Worksheet, ByVal txt As String)
+    With ws.Cells(QR_DBSQL_ROW, QR_COL0)
+        .Value = "DB の SQL"
+        .Font.Size = 9
+        .Font.Color = RGB(64, 64, 64)
+        .Interior.Color = CLR_LABEL
+    End With
+    With ws.Cells(QR_DBSQL_ROW, QR_COL0 + 1)
+        .Value = "'" & txt
+        .Font.Name = "Consolas"
+        .Font.Size = 9
+        .Font.Color = RGB(64, 64, 64)
+        .WrapText = False
+    End With
 End Sub
 
-' 前の形（B 列からのデザインに「条件」の行があった）のシートを、今の形に作り直す
+' 前の形のシートを、今の形（左に［列］から［結合］までの表、右に結果）に作り直す
 Public Sub UpgradeQuerySheet(ByVal ws As Worksheet)
     Dim raw As New Collection, last As Long, r As Long, c As Long, k As Long, a() As Variant, blank As Boolean
-    Dim cols As Collection, conds As Collection, sql As String, dbNote As String, qn As String
-    If CStr(ws.Cells(5, QG_HEADCOL).Value) = "列" Then UpgradeQuerySheetV2 ws: Exit Sub
+    Dim oldCols As Collection, cols As Collection, conds As Collection, sorts As Collection, sql As String, dbNote As String, qn As String
+    If CStr(ws.Range("A5").Value) = QC_COLS_MARK Then Exit Sub                            ' 今の形
+    If CStr(ws.Cells(5, 8).Value) = "［列］" Then UpgradeFromGrid ws, 6, 13: Exit Sub     ' 右に横のデザイン（見出しあり）
+    If CStr(ws.Cells(5, 8).Value) = "列" Then UpgradeFromGrid ws, 5, 12: Exit Sub         ' 右に横のデザイン（見出しなし）
     If CStr(ws.Range("A5").Value) <> "列" Or CStr(ws.Range("A10").Value) <> "条件" Then Exit Sub
     qn = SheetQueryName(ws)
     last = 1
@@ -430,35 +402,38 @@ Public Sub UpgradeQuerySheet(ByVal ws As Worksheet)
         Next
         If Not blank Then raw.Add a
     Next
-    OldColumnsToNew raw, cols, conds
+    OldColumnsToNew raw, oldCols, conds
+    OldGridToNew oldCols, cols, sorts
     sql = GetTextFromRow(ws, 14, 1)
     If CStr(ws.Range("A13").Value) = "DB の SQL" Then dbNote = CStr(ws.Range("B13").Value)
-    CreateQuerySheet qn, cols, Nothing, conds, sql
-    If Len(dbNote) > 0 Then
-        ws.Cells(QR_DBSQL_ROW, QG_HEADCOL).Value = "DB の SQL"
-        ws.Cells(QR_DBSQL_ROW, QG_COL0).Value = "'" & dbNote
-    End If
-    ws.Range("A3").Value = "前の形のデザインを、今の形（左に条件、右に列と結果）に直しました。［実行］で結果を出します。"
+    CreateQuerySheet qn, cols, Nothing, conds, sql, Nothing, sorts
+    If Len(dbNote) > 0 Then PutDbSqlRow ws, dbNote
+    ws.Range("A3").Value = "前の形のデザインを、今の形（左に SQL を組む表、右に結果）に直しました。［実行］で結果を出します。"
 End Sub
 
-' ひとつ前の形（右のデザインが 5 行目から、見出しなし）のシートを、今の形に作り直す
-Private Sub UpgradeQuerySheetV2(ByVal ws As Worksheet)
-    Dim cols As New Collection, groups As New Collection, conds As New Collection, a() As Variant
+' 右に横のデザイン（1 列が結果の 1 列）があった形のシートを、今の形に作り直す
+'   r0: デザインの「列」の行、dbRow: DB の SQL の行
+Private Sub UpgradeFromGrid(ByVal ws As Worksheet, ByVal r0 As Long, ByVal dbRow As Long)
+    Dim oldCols As New Collection, cols As Collection, sorts As Collection, groups As New Collection, conds As New Collection
+    Dim joins As New Collection, ch As Object, t As Variant, a() As Variant
     Dim last As Long, r As Long, c As Long, k As Long, blank As Boolean, gF As Long, gL As Long, cF As Long, cL As Long
     Dim sql As String, dbNote As String, note As String, noteColor As Long, qn As String
     qn = SheetQueryName(ws)
-    last = QG_COL0 - 1
-    For r = 5 To 11
+    last = 8
+    For r = r0 To r0 + 6
         c = ws.Cells(r, ws.Columns.Count).End(xlToLeft).Column
         If c > last Then last = c
     Next
-    For c = QG_COL0 To last
+    For c = 9 To last
         ReDim a(0 To 6)
+        blank = True
         For k = 0 To 6
-            a(k) = CellStr(ws.Cells(5 + k, c).Value)
+            a(k) = CellStr(ws.Cells(r0 + k, c).Value)
+            If Len(a(k)) > 0 Then blank = False
         Next
-        cols.Add a                                 ' 空の列も位置を残す
+        If Not blank Then oldCols.Add a
     Next
+    OldGridToNew oldCols, cols, sorts
     If CondTableRows(ws, gF, gL, cF, cL) Then
         For r = gF To gL
             ReDim a(0 To 3)
@@ -476,24 +451,25 @@ Private Sub UpgradeQuerySheetV2(ByVal ws As Worksheet)
             If Not blank Then conds.Add a
         Next
     End If
-    sql = GetTextFromRow(ws, 1, OLD_META_COL + 1)          ' ひとつ前の形は非表示の列にしまっていた
-    If CStr(ws.Cells(12, QG_HEADCOL).Value) = "DB の SQL" Then dbNote = CStr(ws.Cells(12, QG_COL0).Value)
+    Set ch = ReadJoinChoices(ws)
+    For Each t In ch.Keys
+        joins.Add Array(CStr(t), CStr(ch(t)))
+    Next
+    sql = QuerySqlOf(ws)
+    If Len(sql) = 0 Then sql = GetTextFromRow(ws, 1, OLD_META_COL + 1)     ' もっと前の形は非表示の列にしまっていた
+    If CStr(ws.Cells(dbRow, 8).Value) = "DB の SQL" Then dbNote = CStr(ws.Cells(dbRow, 9).Value)
     note = CStr(ws.Range("A4").Value)
     noteColor = ws.Range("A4").Font.Color
-    CreateQuerySheet qn, cols, groups, conds, sql
+    CreateQuerySheet qn, cols, groups, conds, sql, joins, sorts
     If Len(dbNote) > 0 Then
-        ws.Cells(QR_DBSQL_ROW, QG_HEADCOL).Value = "DB の SQL"
-        ws.Cells(QR_DBSQL_ROW, QG_HEADCOL).Interior.Color = CLR_LABEL
-        ws.Cells(QR_DBSQL_ROW, QG_COL0).Value = "'" & dbNote
-        ws.Cells(QR_DBSQL_ROW, QG_COL0).Font.Name = "Consolas"
-        ws.Cells(QR_DBSQL_ROW, QG_COL0).Font.Size = 9
+        PutDbSqlRow ws, dbNote
         ws.Range("A4").Value = note
         ws.Range("A4").Font.Color = noteColor
     End If
-    ws.Range("A3").Value = "シートの配置を直しました。［実行］で結果を出します。"
+    ws.Range("A3").Value = "シートの配置を直しました（列と並べ替えを左の表に移しました）。［実行］で結果を出します。"
 End Sub
 
-' 前の形の列（Array(列, 表示名, 集計, 並べ替え, 並べ順, 条件, 非表示, メモ)）を、今の形の列と条件に分ける
+' 前の形の列（Array(列, 表示名, 集計, 並べ替え, 並べ順, 条件, 非表示, メモ)）を、横のデザインの列と条件に分ける
 Private Sub OldColumnsToNew(ByVal raw As Collection, ByRef cols As Collection, ByRef conds As Collection)
     Dim a As Variant
     Set cols = New Collection
@@ -501,6 +477,47 @@ Private Sub OldColumnsToNew(ByVal raw As Collection, ByRef cols As Collection, B
     For Each a In raw
         cols.Add Array(a(0), a(1), a(2), a(3), a(4), a(6), a(7))
         If Len(a(5)) > 0 Then conds.Add MigrateOldCond(CStr(a(0)), CStr(a(1)), CStr(a(2)), CStr(a(5)))
+    Next
+End Sub
+
+' 横のデザインの列（Array(列, 表示名, 集計, 並べ替え, 並べ順, 非表示, メモ)）を、［列］と［並べ替え］の行にする
+'   非表示の列は［列］に入れない（並べ替えがあれば［並べ替え］にだけ残す）。並べ替えは並べ順、なければ左からの順
+Public Sub OldGridToNew(ByVal oldCols As Collection, ByRef cols As Collection, ByRef sorts As Collection)
+    Dim a As Variant, i As Long, n As Long, j As Long, keys() As Double, items() As Variant, tk As Double, ti As Variant
+    Dim tn As String, cn_ As String, target As String, hide As Boolean
+    Set cols = New Collection
+    Set sorts = New Collection
+    For Each a In oldCols
+        i = i + 1
+        hide = IsFlag(a(5))
+        If Not hide And Len(a(0) & a(1) & a(2)) > 0 Then cols.Add Array(a(0), a(1), a(2), a(6))
+        If Len(a(3)) > 0 And Len(a(0)) > 0 Then
+            If Len(a(2)) > 0 And a(2) <> AGG_GROUP Then
+                ' 集計した列は表示名（なければ既定の出力名）で指す
+                target = a(1)
+                If Len(target) = 0 Then
+                    If ParseTableCol(CStr(a(0)), tn, cn_) Then target = cn_ & "の" & a(2) Else target = a(0)
+                End If
+            Else
+                target = a(0)
+            End If
+            ReDim Preserve keys(0 To n)
+            ReDim Preserve items(0 To n)
+            If Len(a(4)) > 0 And IsNumeric(a(4)) Then keys(n) = CDbl(a(4)) Else keys(n) = 1000000# + i
+            items(n) = Array(target, a(3), IIf(hide, a(6), ""))
+            n = n + 1
+        End If
+    Next
+    For i = 0 To n - 2
+        For j = i + 1 To n - 1
+            If keys(j) < keys(i) Then
+                tk = keys(i): keys(i) = keys(j): keys(j) = tk
+                ti = items(i): items(i) = items(j): items(j) = ti
+            End If
+        Next
+    Next
+    For i = 0 To n - 1
+        sorts.Add items(i)
     Next
 End Sub
 
@@ -514,7 +531,7 @@ Public Sub Excess_RunQuery()
     RunQueryNamed SheetQueryName(ws)
 End Sub
 
-' デザイン（右）と条件（左）から SQL を作る。どちらも空なら noDesign = True で空文字
+' 左の表から SQL を作る。［列］も条件も空なら noDesign = True で空文字
 Private Function DesignSql(ByVal cn As Object, ByVal ws As Worksheet, ByRef sources As Collection, _
                            ByRef errs As Collection, ByRef noDesign As Boolean) As String
     Dim items As Collection, cd As Object
@@ -524,8 +541,8 @@ Private Function DesignSql(ByVal cn As Object, ByVal ws As Worksheet, ByRef sour
     Set cd = ReadQueryConds(ws, errs)
     If errs.Count > 0 Then Exit Function
     If items.Count = 0 Then
-        If cd("conds").Count > 0 Then
-            errs.Add "条件はありますが、右のデザインの「列」に テーブル.列 がありません"
+        If cd("conds").Count > 0 Or cd("sorts").Count > 0 Then
+            errs.Add "条件や並べ替えはありますが、［列］の表に テーブル.列 がありません"
         Else
             noDesign = True
         End If
@@ -568,7 +585,7 @@ Public Function RunQueryNamed(ByVal qn As String) As Boolean
             CloseConn cn
             EndBusy
             ws.Activate
-            Notify "クエリ「" & qn & "」に列がありません。右のデザインの「列」の行に テーブル.列 を書いてください。", vbExclamation
+            Notify "クエリ「" & qn & "」に列がありません。左の［列］の表に テーブル.列 を書いてください。", vbExclamation
             Exit Function
         End If
     End If
@@ -606,7 +623,7 @@ End Sub
 '   ［DBに保存］のとき、デザイン・グループ・条件と SQL を USysExcessQueries に入れておく。
 '   シートのないクエリを開くとき、DB のクエリの SQL が保存したときのままならデザインを戻す。
 '   デザインがない（Access で作った）か、SQL が変わっている（Access で直した）ときは、
-'   DB の SQL をそのまま実行し、その SQL を 12 行目に見せる。
+'   DB の SQL をそのまま実行し、その SQL を右の 5 行目に見せる。
 '==============================================================================
 Private Function DesignTableExists(ByVal cn As Object) As Boolean
     Dim rs As Object
@@ -619,34 +636,15 @@ Private Function SecSep() As String
     SecSep = ChrW(30)
 End Function
 
-' デザイン（右の 5～11 行）・グループ・条件を文字にする（空の列も位置を残す）
+' 左の表（列・グループ・条件・結合・並べ替え）を文字にする
 Public Function SerializeQueryDesign(ByVal ws As Worksheet) As String
-    Dim last As Long, r As Long, c As Long, cells() As String, cols() As String, grid As String
-    Dim gF As Long, gL As Long, cF As Long, cL As Long, gtxt As String, ctxt As String, jF As Long, jL As Long, jtxt As String
-    last = QG_COL0 - 1
-    For r = QG_SRC To QG_NOTE
-        c = ws.Cells(r, ws.Columns.Count).End(xlToLeft).Column
-        If c > last Then last = c
-    Next
-    If last >= QG_COL0 Then
-        ReDim cols(0 To last - QG_COL0)
-        For c = QG_COL0 To last
-            ReDim cells(0 To QG_NOTE - QG_SRC)
-            For r = QG_SRC To QG_NOTE
-                cells(r - QG_SRC) = CellStr(ws.Cells(r, c).Value)
-            Next
-            cols(c - QG_COL0) = Join(cells, GRID_CELL_SEP)
-        Next
-        grid = Join(cols, GRID_COL_SEP)
-    End If
-    If CondTableRows(ws, gF, gL, cF, cL) Then
-        gtxt = RowsText(ws, gF, gL, Array(1, 2, 3, 6))
-        ctxt = RowsText(ws, cF, cL, Array(1, 2, 3, 4, 5, 6))
-    End If
-    If JoinTableRows(ws, jF, jL) Then
-        If jL >= jF Then jtxt = RowsText(ws, jF, jL, Array(1, 4))     ' 結合: テーブルと ON（選んだつなぎ方）
-    End If
-    SerializeQueryDesign = DESIGN_V2 & SecSep() & grid & SecSep() & gtxt & SecSep() & ctxt & SecSep() & jtxt
+    Dim f As Long, l As Long, ltxt As String, gtxt As String, ctxt As String, stxt As String, jtxt As String
+    If SectionRows(ws, QC_COLS_MARK, f, l) Then ltxt = RowsText(ws, f, l, Array(2, 1, 3, 6))       ' 列, 表示名, 集計, メモ
+    If SectionRows(ws, QC_GROUP_MARK, f, l) Then gtxt = RowsText(ws, f, l, Array(1, 2, 3, 6))
+    If SectionRows(ws, QC_COND_MARK, f, l) Then ctxt = RowsText(ws, f, l, Array(1, 2, 3, 4, 5, 6))
+    If SectionRows(ws, QC_SORT_MARK, f, l) Then stxt = RowsText(ws, f, l, Array(2, 1, 6))          ' 列, 向き, メモ
+    If JoinTableRows(ws, f, l) Then jtxt = RowsText(ws, f, l, Array(1, 4))                         ' 結合: テーブルと ON（選んだつなぎ方）
+    SerializeQueryDesign = DESIGN_V3 & SecSep() & ltxt & SecSep() & gtxt & SecSep() & ctxt & SecSep() & jtxt & SecSep() & stxt
 End Function
 
 Private Function RowsText(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long, ByVal colNos As Variant) As String
@@ -666,24 +664,33 @@ Private Function RowsText(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As L
     RowsText = s
 End Function
 
-' 文字にしたデザインを、CreateQuerySheet に渡す形にする（前の形なら条件を移す）
+' 文字にしたデザインを、CreateQuerySheet に渡す形にする（前の形なら今の形に移す）
 Public Sub ParseQueryDesign(ByVal s As String, ByRef cols As Collection, ByRef groups As Collection, ByRef conds As Collection, _
-                            Optional ByRef joins As Collection)
-    Dim secs As Variant, raw As Collection
+                            Optional ByRef joins As Collection, Optional ByRef sorts As Collection)
+    Dim secs As Variant, raw As Collection, grid As Collection
     Set cols = New Collection
     Set groups = New Collection
     Set conds = New Collection
     Set joins = New Collection
+    Set sorts = New Collection
     If Len(s) = 0 Then Exit Sub
-    If Left$(s, Len(DESIGN_V2) + 1) = DESIGN_V2 & SecSep() Then
+    If Left$(s, Len(DESIGN_V3) + 1) = DESIGN_V3 & SecSep() Then
         secs = Split(s, SecSep())
-        Set cols = SplitRows(secs(1), QG_NOTE - QG_SRC + 1)
+        Set cols = SplitRows(secs(1), 4)
+        If UBound(secs) >= 2 Then Set groups = SplitRows(secs(2), 4)
+        If UBound(secs) >= 3 Then Set conds = SplitRows(secs(3), 6)
+        If UBound(secs) >= 4 Then Set joins = SplitRows(secs(4), 2)
+        If UBound(secs) >= 5 Then Set sorts = SplitRows(secs(5), 3)
+    ElseIf Left$(s, Len(DESIGN_V2) + 1) = DESIGN_V2 & SecSep() Then
+        secs = Split(s, SecSep())
+        OldGridToNew SplitRows(secs(1), 7), cols, sorts
         If UBound(secs) >= 2 Then Set groups = SplitRows(secs(2), 4)
         If UBound(secs) >= 3 Then Set conds = SplitRows(secs(3), 6)
         If UBound(secs) >= 4 Then Set joins = SplitRows(secs(4), 2)
     Else
         Set raw = SplitRows(s, 8)
-        OldColumnsToNew raw, cols, conds
+        OldColumnsToNew raw, grid, conds
+        OldGridToNew grid, cols, sorts
     End If
 End Sub
 
@@ -752,13 +759,13 @@ End Function
 ' DB のクエリを開くシートを作る（デザインを戻せれば戻し、戻せなければ DB の SQL を見せる）
 Private Function SheetFromDbQuery(ByVal cn As Object, ByVal qn As String) As Worksheet
     Dim design As String, savedSql As String, viewSql As String, ws As Worksheet, why As String
-    Dim cols As Collection, groups As Collection, conds As Collection, joins As Collection
+    Dim cols As Collection, groups As Collection, conds As Collection, joins As Collection, sorts As Collection
     design = LoadQueryDesign(cn, qn, savedSql)
     viewSql = ViewSqlText(cn, qn)
     If Len(design) > 0 And NormSql(savedSql) = NormSql(viewSql) Then
-        ParseQueryDesign design, cols, groups, conds, joins
-        Set ws = CreateQuerySheet(qn, cols, groups, conds, savedSql, joins)
-        With ws.Cells(QR_DBSQL_ROW, QG_COL0)
+        ParseQueryDesign design, cols, groups, conds, joins, sorts
+        Set ws = CreateQuerySheet(qn, cols, groups, conds, savedSql, joins, sorts)
+        With ws.Cells(QR_DBSQL_ROW, QR_COL0)
             .Value = "（DB に保存したときのデザインを戻しました）"
             .Font.Size = 8
             .Font.Color = RGB(128, 128, 128)
@@ -770,24 +777,14 @@ Private Function SheetFromDbQuery(ByVal cn As Object, ByVal qn As String) As Wor
         Else
             why = "このクエリには Excess のデザインがありません（Access で作ったものなど）。DB のクエリをそのまま実行しています。"
         End If
-        ws.Range("A4").Value = why & "右のデザインの「列」に列を書いて［実行］すると、デザインのほうで実行します（［DBに保存］で上書きもできます）。"
+        ws.Range("A4").Value = why & "左の［列］に列を書いて［実行］すると、左の表のほうで実行します（［DBに保存］で上書きもできます）。"
         ws.Range("A4").Font.Color = RGB(192, 80, 0)
-        ws.Cells(QR_DBSQL_ROW, QG_HEADCOL).Value = "DB の SQL"
-        ws.Cells(QR_DBSQL_ROW, QG_HEADCOL).Font.Size = 9
-        ws.Cells(QR_DBSQL_ROW, QG_HEADCOL).Font.Color = RGB(64, 64, 64)
-        ws.Cells(QR_DBSQL_ROW, QG_HEADCOL).Interior.Color = CLR_LABEL
-        With ws.Cells(QR_DBSQL_ROW, QG_COL0)
-            .Font.Size = 9
-            .Font.Name = "Consolas"
-            .Font.Color = RGB(64, 64, 64)
-            .WrapText = False
-        End With
-        If Len(viewSql) > 0 Then ShowDbSql ws, viewSql Else ws.Cells(QR_DBSQL_ROW, QG_COL0).Value = "（SQL を読めませんでした）"
+        If Len(viewSql) > 0 Then ShowDbSql ws, viewSql Else PutDbSqlRow ws, "（SQL を読めませんでした）"
     End If
     Set SheetFromDbQuery = ws
 End Function
 
-' 12 行目に DB の SQL を 1 行にして見せる（長いものは頭だけ。全文は［SQLを見る］で SQL シートに出す）
+' 右の 5 行目に DB の SQL を 1 行にして見せる（長いものは頭だけ。全文は［SQLを見る］で SQL シートに出す）
 Private Sub ShowDbSql(ByVal ws As Worksheet, ByVal sql As String)
     Const MAX_SHOW As Long = 500
     sql = Replace(Replace(Replace(sql, vbCr, " "), vbLf, " "), vbTab, " ")
@@ -796,7 +793,7 @@ Private Sub ShowDbSql(ByVal ws As Worksheet, ByVal sql As String)
     Loop
     sql = Trim$(sql)
     If Len(sql) > MAX_SHOW Then sql = Left$(sql, MAX_SHOW) & " …（全 " & Format$(Len(sql), "#,##0") & " 字。全文は［SQLを見る］で SQL シートに出します）"
-    ws.Cells(QR_DBSQL_ROW, QG_COL0).Value = "'" & sql
+    PutDbSqlRow ws, sql
 End Sub
 
 ' SQL を「SQL」シートに出す（そこで手直しして実行もできる）
@@ -820,7 +817,7 @@ Public Function PreviewQuerySqlCore(ByVal ws As Worksheet) As String
         dbSql = ViewSqlText(cn, qn)
         If Len(dbSql) > 0 Then
             sql = dbSql
-            ShowDbSql ws, dbSql                 ' 12 行目も今の中身にそろえる
+            ShowDbSql ws, dbSql                 ' 5 行目も今の中身にそろえる
         Else
             sql = QuerySqlOf(ws)
         End If
@@ -830,7 +827,7 @@ Public Function PreviewQuerySqlCore(ByVal ws As Worksheet) As String
         Notify "クエリのデザインに問題があります（赤いセル）。" & vbCrLf & vbCrLf & JoinCollection(errs, vbCrLf, 20), vbExclamation
         Exit Function
     End If
-    If Len(sql) = 0 Then Notify "クエリ「" & qn & "」に列がありません。右のデザインの「列」の行に テーブル.列 を書いてください。", vbExclamation: Exit Function
+    If Len(sql) = 0 Then Notify "クエリ「" & qn & "」に列がありません。左の［列］の表に テーブル.列 を書いてください。", vbExclamation: Exit Function
     With GetSheet(SH_SQL)
         PutSheetSql GetSheet(SH_SQL), sql
         ClearSqlResult GetSheet(SH_SQL)
@@ -866,7 +863,7 @@ Public Function SaveQueryToDbCore(ByVal qn As String) As Boolean
     BeginBusy
     Set cn = OpenConn()
     sql = DesignSql(cn, ws, sources, errs, noDesign)
-    If noDesign Then errs.Add "右のデザインの「列」の行に テーブル.列 を書いてください"
+    If noDesign Then errs.Add "左の［列］の表に テーブル.列 を書いてください"
     If errs.Count > 0 Then
         CloseConn cn
         EndBusy
@@ -906,63 +903,6 @@ EH:
 End Function
 
 '==============================================================================
-' デザインを読む
-'   列ごとの Dictionary: pos, src, label, agg, sort, sortNo, hide
-'==============================================================================
-Public Function ReadQueryGrid(ByVal ws As Worksheet, ByRef errs As Collection) As Collection
-    Dim out As New Collection, last As Long, r As Long, c As Long, it As Object, p As String, emsg As String, blank As Boolean
-
-    Set ReadQueryGrid = out
-    last = QG_COL0 - 1
-    For r = QG_SRC To QG_NOTE
-        c = ws.Cells(r, ws.Columns.Count).End(xlToLeft).Column
-        If c > last Then last = c
-    Next
-    If last < QG_COL0 Then Exit Function
-    ws.Range(ws.Cells(QG_SRC, QG_COL0), ws.Cells(QG_NOTE, last)).Interior.Pattern = xlNone
-    ws.Range(ws.Cells(QG_SRC, QG_COL0), ws.Cells(QG_SRC, last)).Interior.Color = CLR_INPUT
-
-    For c = QG_COL0 To last
-        blank = True
-        For r = QG_SRC To QG_NOTE
-            If Len(CellStr(ws.Cells(r, c).Value)) > 0 Then blank = False
-        Next
-        If blank Then GoTo NextCol
-        emsg = ""
-        Set it = NewDict()
-        it("pos") = ColLetter(c) & " 列"
-        it("src") = CellStr(ws.Cells(QG_SRC, c).Value)
-        it("label") = CellStr(ws.Cells(QG_LABEL, c).Value)
-        it("agg") = CellStr(ws.Cells(QG_AGG, c).Value)
-        it("sort") = CellStr(ws.Cells(QG_SORT, c).Value)
-        If IsNumeric(ws.Cells(QG_SORTNO, c).Value) And Len(CellStr(ws.Cells(QG_SORTNO, c).Value)) > 0 Then
-            it("sortNo") = CDbl(ws.Cells(QG_SORTNO, c).Value)
-        Else
-            it("sortNo") = 1000000# + c
-        End If
-        it("hide") = IsFlag(ws.Cells(QG_HIDE, c).Value)
-        If Len(it("src")) = 0 Then
-            If Len(it("label") & it("agg") & it("sort")) = 0 Then GoTo NextCol   ' メモだけの列
-            emsg = "「列」が空です"
-        ElseIf Len(it("agg")) > 0 And InStr("," & AGG_LIST & ",", "," & it("agg") & ",") = 0 Then
-            emsg = "集計「" & it("agg") & "」はわかりません（" & AGG_LIST & "）"
-        ElseIf Len(it("sort")) > 0 And it("sort") <> SORT_ASC And it("sort") <> SORT_DESC Then
-            emsg = "並べ替えは「昇順」か「降順」です"
-        ElseIf Len(it("label")) > 0 Then
-            p = NameProblem(it("label"))
-            If Len(p) > 0 Then emsg = "表示名: " & p
-        End If
-        If Len(emsg) > 0 Then
-            errs.Add it("pos") & ": " & emsg
-            ws.Range(ws.Cells(QG_SRC, c), ws.Cells(QG_NOTE, c)).Interior.Color = CLR_ERROR
-        Else
-            out.Add it
-        End If
-NextCol:
-    Next
-End Function
-
-'==============================================================================
 ' SQL を組み立てる
 '   cd は ReadQueryConds の結果（Nothing なら条件なし）
 '   sources には、表示する列ごとに元の「テーブル.列」（集計や式なら空）を入れて返す
@@ -976,6 +916,7 @@ Public Function BuildQuerySql(ByVal cn As Object, ByVal items As Collection, ByV
     Dim grp As New Collection, ord As Collection, outNames As Object, outName As String
     Dim hasAgg As Boolean, e As String, errCount As Long
     Dim c As Variant, byName As Object, whSql As String, hvSql As String, joinRows As Collection, choices As Object
+    Dim sorts As Collection, so As Variant
 
     Set sources = New Collection
     errCount = errs.Count
@@ -992,7 +933,7 @@ Public Function BuildQuerySql(ByVal cn As Object, ByVal items As Collection, ByV
         s = it("src")
         If ParseTableCol(s, tn, cn_) Then
             If Not canon.Exists(tn) Then
-                errs.Add it("pos") & ": テーブル「" & tn & "」は DB にありません"
+                CondError cd("ws"), errs, it("row"), it("pos") & ": テーブル「" & tn & "」は DB にありません"
                 GoTo NextItem
             End If
             tn = canon(tn)
@@ -1000,8 +941,8 @@ Public Function BuildQuerySql(ByVal cn As Object, ByVal items As Collection, ByV
             Set infos = colCache(tn)
             If Not needed.Exists(tn) Then needed(tn) = True: neededOrder.Add tn
             If cn_ = "*" Then
-                If Len(it("agg")) > 0 Or Len(it("sort")) > 0 Then
-                    errs.Add it("pos") & ": 「" & tn & ".*」には集計・並べ替えを付けられません"
+                If Len(it("agg")) > 0 Then
+                    CondError cd("ws"), errs, it("row"), it("pos") & ": 「" & tn & ".*」には集計を付けられません"
                     GoTo NextItem
                 End If
                 For Each info In infos
@@ -1010,15 +951,15 @@ Public Function BuildQuerySql(ByVal cn As Object, ByVal items As Collection, ByV
             Else
                 Set info = FindInfo(infos, cn_)
                 If info Is Nothing Then
-                    errs.Add it("pos") & ": 列「" & tn & "." & cn_ & "」は DB にありません"
+                    CondError cd("ws"), errs, it("row"), it("pos") & ": 列「" & tn & "." & cn_ & "」は DB にありません"
                     GoTo NextItem
                 End If
                 parts.Add NewPart(it, Q(tn) & "." & Q(info("name")), tn, info, False)
             End If
         Else
             ' 式（[テーブル].[列] の形で書いたテーブルは結合に入れる）
-            If Len(it("label")) = 0 And Not it("hide") Then
-                errs.Add it("pos") & ": 式の列には表示名を付けてください"
+            If Len(it("label")) = 0 Then
+                CondError cd("ws"), errs, it("row"), it("pos") & ": 式の列には表示名を付けてください"
                 GoTo NextItem
             End If
             AddExprTables s, tables, needed, neededOrder
@@ -1057,6 +998,35 @@ NextItem:
             End If
         Next
     End If
+    ' --- 並べ替えの列（テーブル.列 は結合に入れる。ほかは SELECT を作った後で決める） ---------
+    Set sorts = Nothing
+    If Not cd Is Nothing Then
+        If cd.Exists("sorts") Then Set sorts = cd("sorts")
+    End If
+    If sorts Is Nothing Then Set sorts = New Collection
+    For Each so In sorts
+        so("expr") = "": so("byName") = False
+        If ParseTableCol(so("col"), tn, cn_) Then
+            If Not canon.Exists(tn) Then
+                CondError cd("ws"), errs, so("row"), "並べ替え（" & so("row") & " 行目）: テーブル「" & tn & "」は DB にありません"
+            ElseIf cn_ = "*" Then
+                CondError cd("ws"), errs, so("row"), "並べ替え（" & so("row") & " 行目）: 「" & tn & ".*」では並べ替えられません"
+            Else
+                tn = canon(tn)
+                If Not colCache.Exists(tn) Then colCache.Add tn, GetColumnInfos(cn, tn)
+                Set info = FindInfo(colCache(tn), cn_)
+                If info Is Nothing Then
+                    CondError cd("ws"), errs, so("row"), "並べ替え（" & so("row") & " 行目）: 列「" & tn & "." & cn_ & "」は DB にありません"
+                Else
+                    If Not needed.Exists(tn) Then needed(tn) = True: neededOrder.Add tn
+                    so("expr") = Q(tn) & "." & Q(info("name"))
+                End If
+            End If
+        Else
+            so("byName") = True          ' ［列］の表示名か式
+            AddExprTables so("col"), tables, needed, neededOrder
+        End If
+    Next
     If errs.Count > errCount Then Exit Function
     If neededOrder.Count = 0 Then
         errs.Add "クエリにテーブルの列がありません（テーブル.列 の形で書いてください）"
@@ -1077,58 +1047,52 @@ NextItem:
     Next
     Set outNames = NewDict()
     For Each part In parts
-        If Not part("hide") Then
-            e = SelectExpr(part)
-            outName = part("label")
-            If Len(outName) = 0 Then
-                If IsAggPart(part) Then
-                    outName = part("col") & "の" & part("agg")
-                Else
-                    outName = part("col")
-                    If outNames.Exists(outName) Then outName = part("table") & "_" & part("col")
-                End If
-            End If
-            If outNames.Exists(outName) Then
-                errs.Add part("pos") & ": 表示名「" & outName & "」が重なっています（表示名を付けてください）"
-            ElseIf IsAggPart(part) And StrComp(outName, part("col"), vbTextCompare) = 0 Then
-                errs.Add part("pos") & ": 集計した列の表示名に、元の列名「" & outName & "」と同じ名前は使えません"
+        e = SelectExpr(part)
+        outName = part("label")
+        If Len(outName) = 0 Then
+            If IsAggPart(part) Then
+                outName = part("col") & "の" & part("agg")
             Else
-                outNames(outName) = True
-                part("out") = outName
-                If part("info") Is Nothing Or IsAggPart(part) Or StrComp(outName, part("col"), vbTextCompare) <> 0 Then
-                    sel.Add e & " AS " & Q(outName)
-                Else
-                    sel.Add e
-                End If
-                If IsAggPart(part) Or part("info") Is Nothing Then
-                    sources.Add ""
-                Else
-                    sources.Add part("table") & "." & part("col")
-                End If
-                If hasAgg And Not IsAggPart(part) Then grp.Add part("expr")
+                outName = part("col")
+                If outNames.Exists(outName) Then outName = part("table") & "_" & part("col")
             End If
         End If
+        If outNames.Exists(outName) Then
+            CondError cd("ws"), errs, part("row"), part("pos") & ": 表示名「" & outName & "」が重なっています（表示名を付けてください）"
+        ElseIf IsAggPart(part) And StrComp(outName, part("col"), vbTextCompare) = 0 Then
+            CondError cd("ws"), errs, part("row"), part("pos") & ": 集計した列の表示名に、元の列名「" & outName & "」と同じ名前は使えません"
+        Else
+            outNames(outName) = True
+            part("out") = outName
+            If part("info") Is Nothing Or IsAggPart(part) Or StrComp(outName, part("col"), vbTextCompare) <> 0 Then
+                sel.Add e & " AS " & Q(outName)
+            Else
+                sel.Add e
+            End If
+            If IsAggPart(part) Or part("info") Is Nothing Then
+                sources.Add ""
+            Else
+                sources.Add part("table") & "." & part("col")
+            End If
+            If hasAgg And Not IsAggPart(part) Then grp.Add part("expr")
+        End If
     Next
-    ' 集計するときは、並べ替えに使う非表示の列もグループ化に入れる
-    If hasAgg Then
-        For Each part In parts
-            If part("hide") And Not IsAggPart(part) And Len(part("sort")) > 0 Then grp.Add part("expr")
-        Next
-    End If
-    If sel.Count = 0 Then errs.Add "表示する列がありません（すべて非表示になっています）"
+    If sel.Count = 0 Then errs.Add "表示する列がありません"
     If errs.Count > errCount Then Exit Function
+
+    ' 表示名（と既定の出力名）から列を引く（条件・並べ替えで使う）
+    Set byName = NewDict()
+    For Each part In parts
+        If Len(part("label")) > 0 Then
+            If Not byName.Exists(part("label")) Then Set byName(part("label")) = part
+        End If
+        If Len(part("out")) > 0 Then
+            If Not byName.Exists(part("out")) Then Set byName(part("out")) = part
+        End If
+    Next
 
     ' --- WHERE / HAVING（左の条件） ---------------------------------------------
     If Not cd Is Nothing Then
-        Set byName = NewDict()
-        For Each part In parts
-            If Len(part("label")) > 0 Then
-                If Not byName.Exists(part("label")) Then Set byName(part("label")) = part
-            End If
-            If Len(part("out")) > 0 Then
-                If Not byName.Exists(part("out")) Then Set byName(part("out")) = part
-            End If
-        Next
         For Each c In cd("conds")
             If c("byName") Then
                 If byName.Exists(c("col")) Then
@@ -1145,7 +1109,7 @@ NextItem:
                         c("kind") = KindOfInfo(part("info"))
                     End If
                 Else
-                    CondError cd("ws"), errs, c("row"), "条件（" & c("row") & " 行目）: 列「" & c("col") & "」がありません（テーブル.列 か、右のデザインの列の表示名を書いてください）"
+                    CondError cd("ws"), errs, c("row"), "条件（" & c("row") & " 行目）: 列「" & c("col") & "」がありません（テーブル.列 か、［列］の表示名を書いてください）"
                 End If
             End If
         Next
@@ -1154,8 +1118,24 @@ NextItem:
         If errs.Count > errCount Then Exit Function
     End If
 
-    ' --- ORDER BY --------------------------------------------------------------
-    Set ord = SortedParts(parts)
+    ' --- ORDER BY（［並べ替え］の上の行から） --------------------------------------
+    Set ord = New Collection
+    For Each so In sorts
+        If so("byName") Then
+            If byName.Exists(so("col")) Then
+                so("expr") = SelectExpr(byName(so("col")))
+            ElseIf PlainName(so("col")) Then
+                CondError cd("ws"), errs, so("row"), "並べ替え（" & so("row") & " 行目）: 列「" & so("col") & "」がありません（テーブル.列 か、［列］の表示名か、式を書いてください）"
+            Else
+                so("expr") = so("col")           ' 式
+            End If
+        ElseIf hasAgg Then
+            ' 集計するときは、並べ替えだけに使う列もグループ化に入れる
+            If Not InCollection(grp, so("expr")) Then grp.Add so("expr")
+        End If
+        If Len(so("expr")) > 0 Then ord.Add so("expr") & IIf(so("dir") = "DESC", " DESC", "")
+    Next
+    If errs.Count > errCount Then Exit Function
 
     BuildQuerySql = "SELECT " & JoinCollection(sel, ", ") & vbCrLf & "FROM " & fromSql
     If Len(whSql) > 0 Then BuildQuerySql = BuildQuerySql & vbCrLf & "WHERE " & whSql
@@ -1178,17 +1158,16 @@ Private Function NewPart(ByVal it As Object, ByVal expr As String, ByVal tn As S
     Dim p As Object
     Set p = NewDict()
     p("pos") = it("pos")
+    p("row") = it("row")
     p("expr") = expr
     p("table") = tn
     Set p("info") = info
     p("out") = ""
     If info Is Nothing Then p("col") = it("label") Else p("col") = info("name")
     If fromStar Then
-        p("label") = "": p("agg") = "": p("sort") = "": p("hide") = it("hide")
-        p("sortNo") = it("sortNo")
+        p("label") = "": p("agg") = ""
     Else
-        p("label") = it("label"): p("agg") = it("agg"): p("sort") = it("sort")
-        p("hide") = it("hide"): p("sortNo") = it("sortNo")
+        p("label") = it("label"): p("agg") = it("agg")
     End If
     Set NewPart = p
 End Function
@@ -1208,26 +1187,20 @@ Private Function SelectExpr(ByVal part As Object) As String
     End Select
 End Function
 
-Private Function SortedParts(ByVal parts As Collection) As Collection
-    Dim arr() As Object, n As Long, i As Long, j As Long, p As Variant, tmp As Object, c As New Collection, e As String
-    For Each p In parts
-        If Len(p("sort")) > 0 Then
-            ReDim Preserve arr(0 To n)
-            Set arr(n) = p
-            n = n + 1
-        End If
+' 記号や空白のない、ただの名前か（並べ替えで、表示名の書き間違いを式と取り違えないため）
+Private Function PlainName(ByVal s As String) As Boolean
+    Dim ch As Variant
+    For Each ch In Array(" ", "(", ")", "+", "-", "*", "/", "&", ",", "'", """", "<", ">", "=", "[", "]", ".", "#")
+        If InStr(s, ch) > 0 Then Exit Function
     Next
-    For i = 0 To n - 2
-        For j = i + 1 To n - 1
-            If arr(j).Item("sortNo") < arr(i).Item("sortNo") Then Set tmp = arr(i): Set arr(i) = arr(j): Set arr(j) = tmp
-        Next
+    PlainName = (Len(s) > 0)
+End Function
+
+Private Function InCollection(ByVal c As Collection, ByVal s As String) As Boolean
+    Dim v As Variant
+    For Each v In c
+        If StrComp(CStr(v), s, vbTextCompare) = 0 Then InCollection = True: Exit Function
     Next
-    For i = 0 To n - 1
-        e = SelectExpr(arr(i))
-        If arr(i).Item("sort") = SORT_DESC Then e = e & " DESC"
-        c.Add e
-    Next
-    Set SortedParts = c
 End Function
 
 ' 「テーブル.列」「[テーブル].[列]」なら True。テーブル名・列名を返す
@@ -1457,15 +1430,8 @@ Private Sub WriteQueryResult(ByVal cn As Object, ByVal ws As Worksheet, ByVal qn
     ws.Range("A3").Font.Color = RGB(110, 110, 110)
     ws.Range("A3").Font.Size = 9
 
-    If lastC >= QR_COL0 Then
-        ' 列幅は結果に合わせる（14～50）。デザインの列も同じ幅
-        gridLast = lastC
-        For r = QG_SRC To QG_NOTE
-            c = ws.Cells(r, ws.Columns.Count).End(xlToLeft).Column
-            If c > gridLast Then gridLast = c
-        Next
-        FitResultWidths ws, QR_HEAD_ROW, QR_COL0, lastC, n, gridLast
-    End If
+    If lastC >= QR_COL0 Then FitResultWidths ws, QR_HEAD_ROW, QR_COL0, lastC, n, lastC     ' 列幅は結果に合わせる（14～50）
+    PlaceCondButtons ws                       ' 行の高さが変わっていたら、ボタンを見出しに合わせ直す
 
     On Error Resume Next
     ws.Activate

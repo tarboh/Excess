@@ -1,13 +1,17 @@
 Attribute VB_Name = "modQueryCond"
 '==============================================================================
-' Excess - クエリの条件（Q_ シートの左側の表）
+' Excess - クエリの左側の表（Q_ シートの A～F 列。上から SQL の順）
 '
+'   ［列］        表示名   | 列（テーブル.列 か式） | 集計 |      |           | メモ   → SELECT / GROUP BY
+'   ［結合］      テーブル | つなぐ相手 | 結合の種類 | ON（つなぐ列） |  | メモ        → FROM
 '   ［グループ］  グループ | つなぎ方 | 否定 |      |           | メモ
-'   ［条件］      グループ | 列       | 比べ方 | 値 | 値（まで） | メモ
-'   ［結合］      テーブル | つなぐ相手 | 結合の種類 | ON（つなぐ列） |  | メモ
+'   ［条件］      グループ | 列       | 比べ方 | 値 | 値（まで） | メモ                → WHERE / HAVING
+'   ［並べ替え］  向き     | 列（テーブル.列・表示名・式） |  |  |  | メモ           → ORDER BY（上の行から）
 '
-'   ［結合］は［実行］のたびに、使った結合を Excess が書き出す。つなぎ方の候補が 2 つ以上あるテーブルは
-'   ON のセルをプルダウンにして選べるようにし、選んだものは次の実行でも使う（デザインと一緒に保存する）。
+'   表と表の間は 1 行あける。表の範囲は A 列の見出し（［列］など）から決める（行は固定しない）。
+'   ［結合］は［実行］のたびに、使った結合を Excess が書き出す（行の数が変われば、下の表を押し上げ・押し下げる）。
+'   つなぎ方の候補が 2 つ以上あるテーブルは ON のセルをプルダウンにして選べるようにし、
+'   選んだものは次の実行でも使う（デザインと一緒に保存する）。
 '
 '   グループの名前は「-」で区切って入れ子にする（A, A-1, A-1-a …）。
 '   グループ欄が空か「（全体）」なら根。表に書いていない親は AND とみなす。
@@ -19,10 +23,12 @@ Attribute VB_Name = "modQueryCond"
 Option Explicit
 
 Public Const QC_COL_LAST As Long = 6
+Public Const QC_COLS_MARK As String = "［列］"
 Public Const QC_GROUP_MARK As String = "［グループ］"
 Public Const QC_COND_MARK As String = "［条件］"
-Public Const QC_ROOT As String = "（全体）"
+Public Const QC_SORT_MARK As String = "［並べ替え］"
 Public Const QC_JOIN_MARK As String = "［結合］"
+Public Const QC_ROOT As String = "（全体）"
 Public Const JOIN_BASE As String = "（起点）"
 Public Const OP_EXPR As String = "式（そのまま）"
 Public Const OP_LIST As String = "等しい,等しくない,より小さい,以下,より大きい,以上,含む,含まない,で始まる,で終わる,あいまい（* ?）,範囲,いずれか,いずれでもない,空,空でない,式（そのまま）"
@@ -31,11 +37,34 @@ Public Const CONN_LIST As String = "AND,OR"
 '==============================================================================
 ' 表の位置
 '==============================================================================
-Public Function FindCondMark(ByVal ws As Worksheet, ByVal mark As String) As Long
-    Dim r As Long
-    For r = 1 To 5000
-        If CStr(ws.Cells(r, 1).Value) = mark Then FindCondMark = r: Exit Function
+Private Function IsMark(ByVal s As String) As Boolean
+    Select Case s
+        Case QC_COLS_MARK, QC_GROUP_MARK, QC_COND_MARK, QC_SORT_MARK, QC_JOIN_MARK: IsMark = True
+    End Select
+End Function
+
+' A 列の見出しの行（見出し → 行）。A 列はまとめて読む
+Private Function MarkRows(ByVal ws As Worksheet) As Object
+    Dim d As Object, v As Variant, r As Long, n As Long, s As String
+    Set d = NewDict()
+    Set MarkRows = d
+    n = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+    If n < 2 Then Exit Function
+    v = ws.Range(ws.Cells(1, 1), ws.Cells(n, 1)).Value
+    For r = 1 To n
+        If Not IsError(v(r, 1)) Then
+            s = CStr(v(r, 1))
+            If IsMark(s) Then
+                If Not d.Exists(s) Then d(s) = r
+            End If
+        End If
     Next
+End Function
+
+Public Function FindCondMark(ByVal ws As Worksheet, ByVal mark As String) As Long
+    Dim d As Object
+    Set d = MarkRows(ws)
+    If d.Exists(mark) Then FindCondMark = d(mark)
 End Function
 
 ' 入力欄の行か（色が付いているか、何か書いてある）
@@ -46,22 +75,38 @@ Private Function IsEntryRow(ByVal ws As Worksheet, ByVal r As Long) As Boolean
     IsEntryRow = Application.WorksheetFunction.CountA(ws.Range(ws.Cells(r, 1), ws.Cells(r, QC_COL_LAST))) > 0
 End Function
 
+' 見出し mark の表の行（first～last。行がなければ last < first）。見出しがなければ False
+'   次の見出しの手前まで（間の空き行は入れない）。下に見出しがなければ、入力欄の行が続くところまで
+Public Function SectionRows(ByVal ws As Worksheet, ByVal mark As String, ByRef first As Long, ByRef last As Long) As Boolean
+    Dim d As Object, m As Long, nxt As Long, k As Variant, r As Long
+    Set d = MarkRows(ws)
+    If Not d.Exists(mark) Then Exit Function
+    m = d(mark)
+    first = m + 2
+    For Each k In d.Keys
+        If d(k) > m And (nxt = 0 Or d(k) < nxt) Then nxt = d(k)
+    Next
+    If nxt > 0 Then
+        last = nxt - 1
+        Do While last >= first
+            If IsEntryRow(ws, last) Then Exit Do
+            last = last - 1
+        Loop
+    Else
+        r = first
+        Do While IsEntryRow(ws, r) And r < first + 5000
+            r = r + 1
+        Loop
+        last = r - 1
+    End If
+    SectionRows = True
+End Function
+
 ' グループの表の行（gFirst～gLast）と条件の表の行（cFirst～cLast）。見出しがなければ False
 Public Function CondTableRows(ByVal ws As Worksheet, ByRef gFirst As Long, ByRef gLast As Long, _
                               ByRef cFirst As Long, ByRef cLast As Long) As Boolean
-    Dim gm As Long, cm As Long, r As Long
-    gm = FindCondMark(ws, QC_GROUP_MARK)
-    cm = FindCondMark(ws, QC_COND_MARK)
-    If gm = 0 Or cm = 0 Or cm < gm Then Exit Function
-    gFirst = gm + 2
-    gLast = cm - 1
-    cFirst = cm + 2
-    r = cFirst
-    Do While IsEntryRow(ws, r) And r < cFirst + 5000
-        If CStr(ws.Cells(r, 1).Value) = QC_JOIN_MARK Then Exit Do
-        r = r + 1
-    Loop
-    cLast = r - 1
+    If Not SectionRows(ws, QC_GROUP_MARK, gFirst, gLast) Then Exit Function
+    If Not SectionRows(ws, QC_COND_MARK, cFirst, cLast) Then Exit Function
     CondTableRows = True
 End Function
 
@@ -81,13 +126,52 @@ End Function
 
 '==============================================================================
 ' 表を作る（CreateQuerySheet から）
+'   cols  : Array(列, 表示名, 集計, メモ)
 '   groups: Array(グループ, つなぎ方, 否定, メモ)　conds: Array(グループ, 列, 比べ方, 値, 値（まで）, メモ)
+'   sorts : Array(列, 向き, メモ)
 '   joins : Array(テーブル, ON)（前に選んだ結合。次の［実行］で書き直す）
 '==============================================================================
-Public Sub WriteCondTables(ByVal ws As Worksheet, ByVal top As Long, ByVal groups As Collection, ByVal conds As Collection, _
-                           Optional ByVal joins As Collection = Nothing)
-    Dim nG As Long, nC As Long, r As Long, a As Variant, cm As Long, hasRoot As Boolean, k As Long, jm As Long
+Public Sub WriteQueryTables(ByVal ws As Worksheet, ByVal top As Long, ByVal cols As Collection, ByVal groups As Collection, _
+                            ByVal conds As Collection, ByVal sorts As Collection, ByVal joins As Collection)
+    Dim nL As Long, nG As Long, nC As Long, nS As Long, r As Long, a As Variant, hasRoot As Boolean, k As Long
+    Dim gm As Long, cm As Long, sm As Long, jm As Long, nJ As Long
 
+    ' ［列］
+    If Not cols Is Nothing Then nL = cols.Count + 3
+    If nL < 8 Then nL = 8
+    MarkRow ws, top, QC_COLS_MARK
+    HeadRow ws, top + 1, Array("表示名", "列（テーブル.列 か式）", "集計", "", "", "メモ")
+    FormatColRows ws, top + 2, top + 1 + nL
+    r = top + 2
+    If Not cols Is Nothing Then
+        For Each a In cols
+            ws.Cells(r, 1).Value = CStr(a(1))
+            ws.Cells(r, 2).Value = CStr(a(0))
+            ws.Cells(r, 3).Value = CStr(a(2))
+            ws.Cells(r, 6).Value = CStr(a(3))
+            r = r + 1
+        Next
+    End If
+
+    ' ［結合］（前に選んだ結合。次の［実行］で書き直す）
+    jm = top + 2 + nL + 1
+    WriteJoinHead ws, jm
+    nJ = 0
+    r = jm + 2
+    If Not joins Is Nothing Then
+        For Each a In joins
+            If Len(CStr(a(0))) > 0 Then
+                ws.Cells(r, 1).Value = "'" & CStr(a(0))
+                ws.Cells(r, 4).Value = "'" & CStr(a(1))
+                FormatJoinRow ws, r, Len(CStr(a(1))) > 0
+                r = r + 1
+                nJ = nJ + 1
+            End If
+        Next
+    End If
+    If nJ = 0 Then FormatJoinRow ws, r, False: nJ = 1        ' 空の 1 行（［実行］で書き出す）
+
+    ' ［グループ］
     If Not groups Is Nothing Then
         For Each a In groups
             If NormGroup(CStr(a(0))) = QC_ROOT Then hasRoot = True
@@ -95,15 +179,12 @@ Public Sub WriteCondTables(ByVal ws As Worksheet, ByVal top As Long, ByVal group
         nG = groups.Count
     End If
     If Not hasRoot Then nG = nG + 1
-    If nG < 4 Then nG = 4
-    If Not conds Is Nothing Then nC = conds.Count + 3
-    If nC < 10 Then nC = 10
-
-    ' ［グループ］
-    MarkRow ws, top, QC_GROUP_MARK
-    HeadRow ws, top + 1, Array("グループ", "つなぎ方", "否定", "", "", "メモ")
-    FormatGroupRows ws, top + 2, top + 1 + nG
-    r = top + 2
+    If nG < 3 Then nG = 3
+    gm = jm + 2 + nJ + 1
+    MarkRow ws, gm, QC_GROUP_MARK
+    HeadRow ws, gm + 1, Array("グループ", "つなぎ方", "否定", "", "", "メモ")
+    FormatGroupRows ws, gm + 2, gm + 1 + nG
+    r = gm + 2
     If Not hasRoot Then
         ws.Cells(r, 1).Value = QC_ROOT
         ws.Cells(r, 2).Value = "AND"
@@ -119,8 +200,10 @@ Public Sub WriteCondTables(ByVal ws As Worksheet, ByVal top As Long, ByVal group
         Next
     End If
 
-    ' ［条件］（グループの表との間を 1 行あける）
-    cm = top + 2 + nG + 1
+    ' ［条件］
+    If Not conds Is Nothing Then nC = conds.Count + 3
+    If nC < 8 Then nC = 8
+    cm = gm + 2 + nG + 1
     MarkRow ws, cm, QC_COND_MARK
     HeadRow ws, cm + 1, Array("グループ", "列", "比べ方", "値", "値（まで）", "メモ")
     FormatCondRows ws, cm + 2, cm + 1 + nC
@@ -134,20 +217,23 @@ Public Sub WriteCondTables(ByVal ws As Worksheet, ByVal top As Long, ByVal group
         Next
     End If
 
-    ' ［結合］（条件の表との間を 1 行あける）
-    jm = cm + 2 + nC + 1
-    WriteJoinHead ws, jm
-    r = jm + 2
-    If Not joins Is Nothing Then
-        For Each a In joins
-            If Len(CStr(a(0))) > 0 Then
-                ws.Cells(r, 1).Value = "'" & CStr(a(0))
-                ws.Cells(r, 4).Value = "'" & CStr(a(1))
-                FormatJoinRow ws, r, Len(CStr(a(1))) > 0
-                r = r + 1
-            End If
+    ' ［並べ替え］
+    If Not sorts Is Nothing Then nS = sorts.Count + 1
+    If nS < 3 Then nS = 3
+    sm = cm + 2 + nC + 1
+    MarkRow ws, sm, QC_SORT_MARK
+    HeadRow ws, sm + 1, Array("向き", "列（テーブル.列・表示名・式）", "", "", "", "メモ")
+    FormatSortRows ws, sm + 2, sm + 1 + nS
+    r = sm + 2
+    If Not sorts Is Nothing Then
+        For Each a In sorts
+            ws.Cells(r, 1).Value = CStr(a(1))
+            ws.Cells(r, 2).Value = CStr(a(0))
+            ws.Cells(r, 6).Value = CStr(a(2))
+            r = r + 1
         Next
     End If
+
     PlaceCondButtons ws
 End Sub
 
@@ -175,19 +261,42 @@ End Sub
 ' ［結合］の表を、今回使った結合で書き直す（BuildQuerySql から）
 '   rows: Dictionary(table, parent, kind, label, cands（ON の候補の Collection）, note)
 Public Sub WriteJoinTable(ByVal ws As Worksheet, ByVal rows As Collection)
-    Dim jm As Long, gF As Long, gL As Long, cF As Long, cL As Long, last As Long, x As Long, k As Long, r As Long
-    Dim it As Variant, lst As String, c As Variant, okList As Boolean
-    jm = FindCondMark(ws, QC_JOIN_MARK)
-    If jm = 0 Then
-        If Not CondTableRows(ws, gF, gL, cF, cL) Then Exit Sub
-        jm = cL + 2
+    Dim d As Object, jm As Long, nxt As Long, k As Variant, f As Long, l As Long, cur As Long, need As Long
+    Dim last As Long, x As Long, r As Long, it As Variant, lst As String, c As Variant, okList As Boolean
+    Set d = MarkRows(ws)
+    If d.Exists(QC_JOIN_MARK) Then
+        jm = d(QC_JOIN_MARK)
+    Else
+        ' 表がなければ［列］の下に作る
+        If Not SectionRows(ws, QC_COLS_MARK, f, l) Then Exit Sub
+        If l < f Then l = f
+        jm = l + 2
+        ws.Range(ws.Cells(jm, 1), ws.Cells(jm + 2, QC_COL_LAST)).Insert Shift:=xlShiftDown
+        ws.Range(ws.Cells(jm, 1), ws.Cells(jm + 2, QC_COL_LAST)).Clear
         WriteJoinHead ws, jm
+        Set d = MarkRows(ws)
     End If
-    last = jm + 2
-    For k = 1 To QC_COL_LAST
-        x = ws.Cells(ws.Rows.Count, k).End(xlUp).Row
-        If x > last Then last = x
+    For Each k In d.Keys
+        If d(k) > jm And (nxt = 0 Or d(k) < nxt) Then nxt = d(k)
     Next
+    need = rows.Count
+    If nxt > 0 Then
+        ' 行の数を合わせる（左の A～F だけをずらす。間の 1 行の空きは残す）
+        cur = nxt - jm - 3
+        If cur < 0 Then cur = 0
+        If need > cur Then
+            ws.Range(ws.Cells(jm + 2 + cur, 1), ws.Cells(jm + 1 + need, QC_COL_LAST)).Insert Shift:=xlShiftDown
+        ElseIf need < cur Then
+            ws.Range(ws.Cells(jm + 2 + need, 1), ws.Cells(jm + 1 + cur, QC_COL_LAST)).Delete Shift:=xlShiftUp
+        End If
+        last = jm + 1 + need
+    Else
+        last = jm + 2
+        For k = 1 To QC_COL_LAST
+            x = ws.Cells(ws.Rows.Count, k).End(xlUp).Row
+            If x > last Then last = x
+        Next
+    End If
     With ws.Range(ws.Cells(jm + 2, 1), ws.Cells(last, QC_COL_LAST))
         .Validation.Delete
         .Clear
@@ -219,6 +328,7 @@ Public Sub WriteJoinTable(ByVal ws As Worksheet, ByVal rows As Collection)
         End If
         r = r + 1
     Next
+    PlaceCondButtons ws
 End Sub
 
 ' ［結合］の表で選んである ON（テーブル名の小文字 → 「表.列 = 表.列」）
@@ -252,8 +362,7 @@ Private Sub HeadRow(ByVal ws As Worksheet, ByVal r As Long, ByVal labels As Vari
     End With
 End Sub
 
-Public Sub FormatGroupRows(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long)
-    If r2 < r1 Then Exit Sub
+Private Sub FormatEntryRows(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long)
     With ws.Range(ws.Cells(r1, 1), ws.Cells(r2, QC_COL_LAST))
         .NumberFormat = "@"
         .Interior.Color = CLR_INPUT
@@ -262,6 +371,28 @@ Public Sub FormatGroupRows(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As 
         .Font.Size = 9
         .Validation.Delete
     End With
+End Sub
+
+' 列名を書く欄（プルダウンに テーブル.列 の候補。ほかの文字も書ける）
+Private Sub ColListValidation(ByVal rg As Range)
+    With rg.Validation
+        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertInformation, Formula1:="=" & NM_COLLIST
+        .ShowError = False
+    End With
+End Sub
+
+Public Sub FormatColRows(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long)
+    If r2 < r1 Then Exit Sub
+    FormatEntryRows ws, r1, r2
+    ws.Range(ws.Cells(r1, 4), ws.Cells(r2, 5)).Interior.Color = CLR_HINT
+    ws.Range(ws.Cells(r1, 2), ws.Cells(r2, 2)).Font.Bold = True
+    ColListValidation ws.Range(ws.Cells(r1, 2), ws.Cells(r2, 2))
+    ws.Range(ws.Cells(r1, 3), ws.Cells(r2, 3)).Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:=AGG_LIST
+End Sub
+
+Public Sub FormatGroupRows(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long)
+    If r2 < r1 Then Exit Sub
+    FormatEntryRows ws, r1, r2
     ws.Range(ws.Cells(r1, 4), ws.Cells(r2, 5)).Interior.Color = CLR_HINT
     ws.Range(ws.Cells(r1, 2), ws.Cells(r2, 2)).Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:=CONN_LIST
     With ws.Range(ws.Cells(r1, 3), ws.Cells(r2, 3))
@@ -272,72 +403,185 @@ End Sub
 
 Public Sub FormatCondRows(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long)
     If r2 < r1 Then Exit Sub
-    With ws.Range(ws.Cells(r1, 1), ws.Cells(r2, QC_COL_LAST))
-        .NumberFormat = "@"
-        .Interior.Color = CLR_INPUT
-        .Borders.LineStyle = xlContinuous
-        .Borders.Color = RGB(220, 220, 220)
-        .Font.Size = 9
-        .Validation.Delete
-    End With
-    With ws.Range(ws.Cells(r1, 2), ws.Cells(r2, 2)).Validation
-        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertInformation, Formula1:="=" & NM_COLLIST
-        .ShowError = False
-    End With
+    FormatEntryRows ws, r1, r2
+    ColListValidation ws.Range(ws.Cells(r1, 2), ws.Cells(r2, 2))
     With ws.Range(ws.Cells(r1, 3), ws.Cells(r2, 3)).Validation
         .Add Type:=xlValidateList, AlertStyle:=xlValidAlertInformation, Formula1:=OP_LIST
         .ShowError = False          ' = や <> などの記号を書いてもよい
     End With
 End Sub
 
-' ［グループを追加］［条件を追加］を見出しの行に置き直す（ボタンはセルと一緒に動かないので）
+Public Sub FormatSortRows(ByVal ws As Worksheet, ByVal r1 As Long, ByVal r2 As Long)
+    If r2 < r1 Then Exit Sub
+    FormatEntryRows ws, r1, r2
+    ws.Range(ws.Cells(r1, 3), ws.Cells(r2, 5)).Interior.Color = CLR_HINT
+    ws.Range(ws.Cells(r1, 1), ws.Cells(r2, 1)).Validation.Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, _
+        Formula1:=SORT_ASC & "," & SORT_DESC
+    ColListValidation ws.Range(ws.Cells(r1, 2), ws.Cells(r2, 2))
+End Sub
+
+' 前のエラーの色を消して、入力欄の色に戻す
+Private Sub ResetSectionColors(ByVal ws As Worksheet, ByVal mark As String, ByVal r1 As Long, ByVal r2 As Long)
+    Dim r As Long
+    For r = r1 To r2
+        If IsEntryRow(ws, r) Then
+            ws.Range(ws.Cells(r, 1), ws.Cells(r, QC_COL_LAST)).Interior.Color = CLR_INPUT
+            Select Case mark
+                Case QC_COLS_MARK, QC_GROUP_MARK: ws.Range(ws.Cells(r, 4), ws.Cells(r, 5)).Interior.Color = CLR_HINT
+                Case QC_SORT_MARK: ws.Range(ws.Cells(r, 3), ws.Cells(r, 5)).Interior.Color = CLR_HINT
+            End Select
+        End If
+    Next
+End Sub
+
+' 見出しの行は高く（ボタンを置く）、ほかの行はふつうの高さに。左の表をずらすと、行の高さは付いてこないため
+Private Sub FixMarkHeights(ByVal ws As Worksheet, ByVal d As Object)
+    Dim r As Long, lastR As Long, k As Variant, isMark As Object
+    Set isMark = NewDict()
+    For Each k In d.Keys
+        isMark(CStr(d(k))) = True
+        If d(k) > lastR Then lastR = d(k)
+    Next
+    For r = QL_TOP To lastR
+        If isMark.Exists(CStr(r)) Then
+            If ws.Rows(r).RowHeight <> 22 Then ws.Rows(r).RowHeight = 22
+        ElseIf ws.Rows(r).RowHeight = 22 Then
+            ws.Rows(r).AutoFit
+        End If
+    Next
+End Sub
+
+' ［列を追加］などを見出しの行に置き直す（ボタンはセルと一緒に動かないので）
 Public Sub PlaceCondButtons(ByVal ws As Worksheet)
-    Dim i As Long, gm As Long, cm As Long, a As String
+    Dim i As Long, d As Object, a As String, k As Variant, cap As String, mac As String
     For i = ws.Shapes.Count To 1 Step -1
         a = ShapeAction(ws.Shapes(i))
-        If InStr(a, "Excess_AddCondGroup") > 0 Or InStr(a, "Excess_AddCondRow") > 0 Then ws.Shapes(i).Delete
+        If InStr(a, "Excess_AddCondGroup") > 0 Or InStr(a, "Excess_AddCondRow") > 0 Or _
+           InStr(a, "Excess_AddQueryColRow") > 0 Or InStr(a, "Excess_AddSortRow") > 0 Then ws.Shapes(i).Delete
     Next
-    gm = FindCondMark(ws, QC_GROUP_MARK)
-    cm = FindCondMark(ws, QC_COND_MARK)
-    If gm > 0 Then AddButton ws, "グループを追加", "Excess_AddCondGroup", ws.Cells(gm, 2), 96, 0, CLR_BUTTON_SUB
-    If cm > 0 Then AddButton ws, "条件を追加", "Excess_AddCondRow", ws.Cells(cm, 2), 96, 0, CLR_BUTTON_SUB
+    Set d = MarkRows(ws)
+    FixMarkHeights ws, d
+    For Each k In d.Keys
+        cap = "": mac = ""
+        Select Case k
+            Case QC_COLS_MARK: cap = "列を追加": mac = "Excess_AddQueryColRow"
+            Case QC_GROUP_MARK: cap = "グループを追加": mac = "Excess_AddCondGroup"
+            Case QC_COND_MARK: cap = "条件を追加": mac = "Excess_AddCondRow"
+            Case QC_SORT_MARK: cap = "並べ替えを追加": mac = "Excess_AddSortRow"
+        End Select
+        If Len(mac) > 0 Then AddButton ws, cap, mac, ws.Cells(d(k), 2), 96, 0, CLR_BUTTON_SUB
+    Next
 End Sub
 
 '==============================================================================
 ' ボタン: 行を足す（左の A～F だけをずらす。右の結果は動かさない）
 '==============================================================================
+Private Function ActiveQueryWs() As Worksheet
+    If TypeName(ActiveSheet) <> "Worksheet" Then Exit Function
+    If IsQuerySheet(ActiveSheet) Then Set ActiveQueryWs = ActiveSheet
+End Function
+
+Public Sub Excess_AddQueryColRow()
+    If ActiveQueryWs() Is Nothing Then Exit Sub
+    AddSectionRowsCore ActiveSheet, QC_COLS_MARK, 3
+End Sub
+
 Public Sub Excess_AddCondGroup()
-    If TypeName(ActiveSheet) <> "Worksheet" Then Exit Sub
-    If Not IsQuerySheet(ActiveSheet) Then Exit Sub
+    If ActiveQueryWs() Is Nothing Then Exit Sub
     AddCondGroupCore ActiveSheet
 End Sub
 
-Public Sub AddCondGroupCore(ByVal ws As Worksheet)
-    Dim cm As Long
-    cm = FindCondMark(ws, QC_COND_MARK)
-    If cm = 0 Then Exit Sub
-    ' 空けてある 1 行の前に入れる
-    ws.Range(ws.Cells(cm - 1, 1), ws.Cells(cm - 1, QC_COL_LAST)).Insert Shift:=xlShiftDown
-    FormatGroupRows ws, cm - 1, cm - 1
-    PlaceCondButtons ws
-    ws.Cells(cm - 1, 1).Select
-End Sub
-
 Public Sub Excess_AddCondRow()
-    If TypeName(ActiveSheet) <> "Worksheet" Then Exit Sub
-    If Not IsQuerySheet(ActiveSheet) Then Exit Sub
+    If ActiveQueryWs() Is Nothing Then Exit Sub
     AddCondRowCore ActiveSheet
 End Sub
 
-Public Sub AddCondRowCore(ByVal ws As Worksheet, Optional ByVal n As Long = 5)
-    Dim gF As Long, gL As Long, cF As Long, cL As Long
-    If Not CondTableRows(ws, gF, gL, cF, cL) Then Exit Sub
-    ' 下の［結合］の表を押し下げる（左の A～F だけ）
-    ws.Range(ws.Cells(cL + 1, 1), ws.Cells(cL + n, QC_COL_LAST)).Insert Shift:=xlShiftDown
-    FormatCondRows ws, cL + 1, cL + n
-    PlaceCondButtons ws
-    ws.Cells(cL + 1, 1).Select
+Public Sub Excess_AddSortRow()
+    If ActiveQueryWs() Is Nothing Then Exit Sub
+    AddSectionRowsCore ActiveSheet, QC_SORT_MARK, 2
 End Sub
+
+Public Sub AddCondGroupCore(ByVal ws As Worksheet)
+    AddSectionRowsCore ws, QC_GROUP_MARK, 1
+End Sub
+
+Public Sub AddCondRowCore(ByVal ws As Worksheet, Optional ByVal n As Long = 5)
+    AddSectionRowsCore ws, QC_COND_MARK, n
+End Sub
+
+' 表の最後の行の下に n 行入れる（下の表は押し下げる）
+Public Sub AddSectionRowsCore(ByVal ws As Worksheet, ByVal mark As String, ByVal n As Long)
+    Dim f As Long, l As Long
+    If Not SectionRows(ws, mark, f, l) Then Exit Sub
+    ws.Range(ws.Cells(l + 1, 1), ws.Cells(l + n, QC_COL_LAST)).Insert Shift:=xlShiftDown
+    Select Case mark
+        Case QC_COLS_MARK: FormatColRows ws, l + 1, l + n
+        Case QC_GROUP_MARK: FormatGroupRows ws, l + 1, l + n
+        Case QC_COND_MARK: FormatCondRows ws, l + 1, l + n
+        Case QC_SORT_MARK: FormatSortRows ws, l + 1, l + n
+    End Select
+    PlaceCondButtons ws
+    ws.Cells(l + 1, 1).Select
+End Sub
+
+'==============================================================================
+' ［列］と［並べ替え］を読む
+'   列     : Collection of Dictionary(pos, row, src, label, agg)
+'   並べ替え: Collection of Dictionary(col, dir（"" か "DESC"）, row)
+'==============================================================================
+Public Function ReadQueryGrid(ByVal ws As Worksheet, ByRef errs As Collection) As Collection
+    Dim out As New Collection, f As Long, l As Long, r As Long, it As Object, p As String, emsg As String
+    Set ReadQueryGrid = out
+    If Not SectionRows(ws, QC_COLS_MARK, f, l) Then Exit Function
+    ResetSectionColors ws, QC_COLS_MARK, f, l
+    For r = f To l
+        Set it = NewDict()
+        it("row") = r
+        it("pos") = "列（" & r & " 行目）"
+        it("label") = CellStr(ws.Cells(r, 1).Value)
+        it("src") = CellStr(ws.Cells(r, 2).Value)
+        it("agg") = CellStr(ws.Cells(r, 3).Value)
+        If Len(it("src") & it("label") & it("agg")) > 0 Then
+            emsg = ""
+            If Len(it("src")) = 0 Then
+                emsg = "「列」が空です"
+            ElseIf Len(it("agg")) > 0 And InStr("," & AGG_LIST & ",", "," & it("agg") & ",") = 0 Then
+                emsg = "集計「" & it("agg") & "」はわかりません（" & AGG_LIST & "）"
+            ElseIf Len(it("label")) > 0 Then
+                p = NameProblem(it("label"))
+                If Len(p) > 0 Then emsg = "表示名: " & p
+            End If
+            If Len(emsg) > 0 Then
+                CondError ws, errs, r, it("pos") & ": " & emsg
+            Else
+                out.Add it
+            End If
+        End If
+    Next
+End Function
+
+Public Function ReadQuerySorts(ByVal ws As Worksheet, ByRef errs As Collection) As Collection
+    Dim out As New Collection, f As Long, l As Long, r As Long, so As Object, dirn As String
+    Set ReadQuerySorts = out
+    If Not SectionRows(ws, QC_SORT_MARK, f, l) Then Exit Function
+    ResetSectionColors ws, QC_SORT_MARK, f, l
+    For r = f To l
+        dirn = CellStr(ws.Cells(r, 1).Value)
+        If Len(dirn & CellStr(ws.Cells(r, 2).Value)) > 0 Then
+            Set so = NewDict()
+            so("row") = r
+            so("col") = CellStr(ws.Cells(r, 2).Value)
+            If Len(so("col")) = 0 Then
+                CondError ws, errs, r, "並べ替え（" & r & " 行目）: 列を書いてください"
+            ElseIf Len(dirn) > 0 And dirn <> SORT_ASC And dirn <> SORT_DESC Then
+                CondError ws, errs, r, "並べ替え（" & r & " 行目）: 向きは「昇順」か「降順」です"
+            Else
+                so("dir") = IIf(dirn = SORT_DESC, "DESC", "")
+                out.Add so
+            End If
+        End If
+    Next
+End Function
 
 '==============================================================================
 ' 読む
@@ -346,6 +590,7 @@ End Sub
 '     conds : Collection of Dictionary(group, col, op, v1, v2, row)
 '     ws    : シート（エラーの色付けに使う）
 '     joins : ［結合］の表で選んである ON（テーブル名の小文字 → ON）
+'     sorts : ［並べ替え］の行（ReadQuerySorts）
 '==============================================================================
 Public Function ReadQueryConds(ByVal ws As Worksheet, ByRef errs As Collection) As Object
     Dim d As Object, groups As Object, conds As New Collection, g As Object, c As Object
@@ -357,19 +602,13 @@ Public Function ReadQueryConds(ByVal ws As Worksheet, ByRef errs As Collection) 
     Set d("conds") = conds
     Set d("ws") = ws
     Set d("joins") = ReadJoinChoices(ws)
+    Set d("sorts") = ReadQuerySorts(ws, errs)
     Set ReadQueryConds = d
     If Not CondTableRows(ws, gF, gL, cF, cL) Then Exit Function
 
     ' 前のエラーの色を消す
-    For r = gF To gL
-        If IsEntryRow(ws, r) Then
-            ws.Range(ws.Cells(r, 1), ws.Cells(r, QC_COL_LAST)).Interior.Color = CLR_INPUT
-            ws.Range(ws.Cells(r, 4), ws.Cells(r, 5)).Interior.Color = CLR_HINT
-        End If
-    Next
-    For r = cF To cL
-        ws.Range(ws.Cells(r, 1), ws.Cells(r, QC_COL_LAST)).Interior.Color = CLR_INPUT
-    Next
+    ResetSectionColors ws, QC_GROUP_MARK, gF, gL
+    ResetSectionColors ws, QC_COND_MARK, cF, cL
 
     For r = gF To gL
         If Len(CellStr(ws.Cells(r, 1).Value) & CellStr(ws.Cells(r, 2).Value) & CellStr(ws.Cells(r, 3).Value)) > 0 Then
@@ -413,7 +652,7 @@ Public Function ReadQueryConds(ByVal ws As Worksheet, ByRef errs As Collection) 
                     emsg = "比べ方「" & CellStr(ws.Cells(r, 3).Value) & "」はわかりません"
                 End If
             ElseIf Len(c("col")) = 0 And c("op") <> OP_EXPR Then
-                emsg = "列を書いてください（テーブル.列 か、右のデザインの列の表示名）"
+                emsg = "列を書いてください（テーブル.列 か、［列］の表示名）"
             ElseIf Len(c("v1")) = 0 And c("op") <> "空" And c("op") <> "空でない" Then
                 emsg = "値を書いてください"
             ElseIf c("op") = "範囲" And Len(c("v2")) = 0 Then

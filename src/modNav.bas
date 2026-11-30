@@ -605,7 +605,7 @@ Public Function OpenQueryNamed(ByVal qn As String) As Boolean
     If Not ws Is Nothing Then UpgradeQuerySheet ws
     If ws Is Nothing Then
         OpenQueryNamed = RunQueryNamed(qn)
-    ElseIf Len(CStr(ws.Cells(QR_HEAD_ROW, QR_COL0).Value)) = 0 And ws.Cells(QG_SRC, ws.Columns.Count).End(xlToLeft).Column >= QG_COL0 Then
+    ElseIf Len(CStr(ws.Cells(QR_HEAD_ROW, QR_COL0).Value)) = 0 And HasQueryColumns(ws) Then
         OpenQueryNamed = RunQueryNamed(qn)
         If Not OpenQueryNamed Then ws.Activate
     Else
@@ -630,8 +630,8 @@ Public Function AddQueryCore(ByVal qn As String) As Boolean
     End If
     Set ws = CreateQuerySheet(qn, Nothing)
     ws.Activate
-    ws.Cells(QG_SRC, QG_COL0).Select
-    ws.Range("A3").Value = "「列」の行に テーブル.列 を並べて［実行］を押してください（プルダウンに候補が出ます）。"
+    ws.Cells(QL_TOP + 2, 2).Select
+    ws.Range("A3").Value = "［列］の表の「列」に テーブル.列 を並べて［実行］を押してください（プルダウンに候補が出ます）。"
     If FileExists(GetDbPath()) Then
         Set cn = OpenConn()
         RefreshNavCore cn
