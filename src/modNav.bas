@@ -160,7 +160,6 @@ Public Sub RefreshNavCore(ByVal cn As Object)
         nT = nT + 1
     Next
     If nT > 0 Then FormatNavRows ws, NV_TABLE, NV_LINK, nT
-    UpdateColumnList cols
 
     ' クエリ（ブックのシートと、DB に保存したもの）
     Set qnames = NewDict()
@@ -170,7 +169,19 @@ Public Sub RefreshNavCore(ByVal cn As Object)
     Set views = GetViewNames(cn)
     For Each v In views
         If qnames.Exists(v) Then qnames(v) = "ブック・DB" Else qnames(v) = "DB"
+        ' DB のクエリの列も、クエリの［列］などの候補に入れる（テーブルと同じに使える）
+        Set infos = Nothing
+        On Error Resume Next
+        Set infos = GetColumnInfos(cn, CStr(v))
+        On Error GoTo 0
+        If Not infos Is Nothing Then
+            If infos.Count > 0 Then cols.Add v & ".*"
+            For Each info In infos
+                cols.Add v & "." & info("name")
+            Next
+        End If
     Next
+    UpdateColumnList cols
     r = NAV_FIRST
     For Each q In qnames.Keys
         ws.Cells(r, NV_QUERY).Value = "'" & q

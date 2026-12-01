@@ -740,6 +740,36 @@ try {
     Check '保存の形は EXQ3' ((F 'SerializeQueryDesign' $ou) -like 'EXQ3*')
     $ou = $null; Release
     $null = F 'DeleteQueryCore' '横のデザイン'
+    # DB に保存したクエリもテーブルと同じに使う（リレーションはないので、ON は手で書く）
+    Exec "CREATE VIEW 顧客の注文数 AS SELECT 顧客ID, COUNT(*) AS 注文数 FROM 注文 GROUP BY 顧客ID"
+    WaitView '顧客の注文数' '*COUNT*'
+    $null = F 'Excess_GoList'
+    $cl = @($wb.Names.Item('Excess_ColList').RefersToRange.Value2 | ForEach-Object { [string]$_ })
+    Check 'DB のクエリの列も列の候補に出る' (($cl -contains '顧客の注文数.注文数') -and ($cl -contains '顧客の注文数.*')) "$($cl.Count)"
+    $null = F 'AddQueryCore' 'クエリから'
+    $qv = Sh 'Q_クエリから'
+    Grid $qv @( @(, '顧客の注文数.顧客ID'), @(, '顧客の注文数.注文数') )
+    $null = F 'RunQueryNamed' 'クエリから'
+    $want = Query "SELECT COUNT(*) FROM 顧客の注文数"
+    Check 'DB のクエリの列で組む' ((Msg) -eq "クエリから: $want 件" -and $qv.Range('H6').Text -eq '顧客ID' -and $qv.Range('I6').Text -eq '注文数') "$(Msg) / $want"
+    Grid $qv @( @(, '顧客の注文数.顧客ID'), @(, '顧客の注文数.注文数'), @(, '顧客.顧客名') )
+    $null = F 'RunQueryNamed' 'クエリから'
+    $jv = JoinRow $qv '顧客'
+    Check 'つながらないテーブルは［結合］に行を出して、ON を書いてもらう' ((Msg) -like '*リレーションでつながっていません*ON に*' -and $null -ne $jv -and $jv[4] -like 'つながりません*' -and $qv.Cells.Item($jv[5], 4).Interior.Color -eq 0xC0C0FF -and (JoinRow $qv '顧客の注文数')[1] -eq '（起点）') "$(Msg) / $($jv -join '|')"
+    $qv.Cells.Item($jv[5], 4).Value2 = '顧客の注文数.顧客ID = 顧客.顧客ID'
+    Sorts $qv @(, @('顧客の注文数.注文数', '降順'))
+    $null = F 'RunQueryNamed' 'クエリから'
+    $jv = JoinRow $qv '顧客'
+    $mv = Msg
+    $sqlv = F 'PreviewQuerySqlCore' $qv
+    Check 'ON を手で書けば、DB のクエリとテーブルをつなぐ' ($mv -eq "クエリから: $want 件" -and $jv[1] -eq '顧客の注文数' -and $jv[3] -eq '顧客の注文数.顧客ID = 顧客.顧客ID' -and $sqlv -like '*LEFT JOIN `[顧客`] ON `[顧客の注文数`].`[顧客ID`] = `[顧客`].`[顧客ID`]*' -and $qv.Range('J7').Text -ne '') "$mv / $($jv -join '|') / $sqlv"
+    Check '手で書いた ON もデザインと一緒に保存する' ((F 'SerializeQueryDesign' $qv) -like '*顧客の注文数.顧客ID = 顧客.顧客ID*')
+    $qv.Cells.Item($jv[5], 4).Value2 = '顧客の注文数.ないID = 顧客.顧客ID'
+    $null = F 'RunQueryNamed' 'クエリから'
+    $jv = JoinRow $qv '顧客'
+    Check '読めない ON は赤くして知らせる（書いた ON は残す）' ((Msg) -like '*つながっていません*' -and $jv[3] -eq '顧客の注文数.ないID = 顧客.顧客ID' -and $jv[4] -like '*ではつなげません*') "$(Msg) / $($jv -join '|')"
+    $qv = $null; Release
+    $null = F 'DeleteQueryCore' 'クエリから'
 
     Write-Host "[16] 画面（図形のレイアウトからユーザーフォーム）"
     $null = F 'FormTest_Open' @('顧客', '1')

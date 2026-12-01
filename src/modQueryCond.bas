@@ -311,6 +311,7 @@ Public Sub WriteJoinTable(ByVal ws As Worksheet, ByVal rows As Collection)
         ws.Cells(r, 4).Value = "'" & it("label")
         ws.Cells(r, 6).Value = it("note")
         FormatJoinRow ws, r, it("cands").Count > 1
+        If it.Exists("err") Then ws.Cells(r, 4).Interior.Color = CLR_ERROR    ' ここに ON を書いてもらう
         If it("cands").Count > 1 Then
             lst = "": okList = True
             For Each c In it("cands")
@@ -319,9 +320,9 @@ Public Sub WriteJoinTable(ByVal ws As Worksheet, ByVal rows As Collection)
             Next
             If okList And Len(lst) <= 255 Then
                 With ws.Cells(r, 4).Validation
-                    .Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:=lst
+                    .Add Type:=xlValidateList, AlertStyle:=xlValidAlertInformation, Formula1:=lst
                     .InputTitle = "ON（つなぐ列）"
-                    .InputMessage = "このテーブルをつなぐ列を選べます。選んだものは次の［実行］から使います。"
+                    .InputMessage = "候補から選ぶか、「表.列 = 表.列」と書けます。次の［実行］から使います。"
                     .ShowInput = True
                 End With
             End If

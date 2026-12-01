@@ -916,11 +916,18 @@ Public Function BuildQuerySql(ByVal cn As Object, ByVal items As Collection, ByV
     Dim grp As New Collection, ord As Collection, outNames As Object, outName As String
     Dim hasAgg As Boolean, e As String, errCount As Long
     Dim c As Variant, byName As Object, whSql As String, hvSql As String, joinRows As Collection, choices As Object
-    Dim sorts As Collection, so As Variant
+    Dim sorts As Collection, so As Variant, selfName As String
 
     Set sources = New Collection
     errCount = errs.Count
+    ' テーブルと、DB に保存したクエリ（クエリもテーブルと同じに使える。このクエリ自身は除く）
+    If Not cd Is Nothing Then
+        If cd.Exists("ws") Then selfName = CellStr(cd("ws").Range("B1").Value)
+    End If
     Set tables = GetTableNames(cn)
+    For Each t In GetViewNames(cn)
+        If StrComp(CStr(t), selfName, vbTextCompare) <> 0 Then tables.Add CStr(t)
+    Next
     Set canon = NewDict()
     For Each t In tables
         canon(t) = t
@@ -933,7 +940,11 @@ Public Function BuildQuerySql(ByVal cn As Object, ByVal items As Collection, ByV
         s = it("src")
         If ParseTableCol(s, tn, cn_) Then
             If Not canon.Exists(tn) Then
-                CondError cd("ws"), errs, it("row"), it("pos") & ": テーブル「" & tn & "」は DB にありません"
+                If Len(selfName) > 0 And StrComp(tn, selfName, vbTextCompare) = 0 Then
+                    CondError cd("ws"), errs, it("row"), it("pos") & ": このクエリ自身の列は使えません"
+                Else
+                    CondError cd("ws"), errs, it("row"), it("pos") & ": テーブルかクエリ「" & tn & "」は DB にありません"
+                End If
                 GoTo NextItem
             End If
             tn = canon(tn)
@@ -977,7 +988,7 @@ NextItem:
             If Len(c("col")) > 0 Then
                 If ParseTableCol(c("col"), tn, cn_) Then
                     If Not canon.Exists(tn) Then
-                        CondError cd("ws"), errs, c("row"), "条件（" & c("row") & " 行目）: テーブル「" & tn & "」は DB にありません"
+                        CondError cd("ws"), errs, c("row"), "条件（" & c("row") & " 行目）: テーブルかクエリ「" & tn & "」は DB にありません"
                     ElseIf cn_ = "*" Then
                         CondError cd("ws"), errs, c("row"), "条件（" & c("row") & " 行目）: 「" & tn & ".*」には条件を付けられません"
                     Else
@@ -1008,7 +1019,7 @@ NextItem:
         so("expr") = "": so("byName") = False
         If ParseTableCol(so("col"), tn, cn_) Then
             If Not canon.Exists(tn) Then
-                CondError cd("ws"), errs, so("row"), "並べ替え（" & so("row") & " 行目）: テーブル「" & tn & "」は DB にありません"
+                CondError cd("ws"), errs, so("row"), "並べ替え（" & so("row") & " 行目）: テーブルかクエリ「" & tn & "」は DB にありません"
             ElseIf cn_ = "*" Then
                 CondError cd("ws"), errs, so("row"), "並べ替え（" & so("row") & " 行目）: 「" & tn & ".*」では並べ替えられません"
             Else
@@ -1037,8 +1048,12 @@ NextItem:
     base = neededOrder(1)
     Set joinRows = New Collection
     If cd.Exists("joins") Then Set choices = cd("joins") Else Set choices = Nothing
-    fromSql = BuildFrom(cn, base, neededOrder, errs, choices, joinRows)
-    If errs.Count > errCount Then Exit Function
+    fromSql = BuildFrom(cn, base, neededOrder, errs, choices, joinRows, canon)
+    If errs.Count > errCount Then
+        ' つながらないテーブルがあれば、ON を書けるように［結合］の表にその行を出す
+        If cd.Exists("ws") And joinRows.Count > 0 Then WriteJoinTable cd("ws"), joinRows
+        Exit Function
+    End If
     If cd.Exists("ws") Then WriteJoinTable cd("ws"), joinRows     ' 使った結合を左下の［結合］に出す
 
     ' --- SELECT ----------------------------------------------------------------
@@ -1249,14 +1264,16 @@ End Function
 
 ' base から、needed のテーブルへリレーションをたどって FROM 句を作る（幅優先＝いちばん近い道）
 '   choices : ［結合］の表で選んである ON（テーブル名の小文字 → 「表.列 = 表.列」）。選んであれば、そのリレーションでつなぐ
-'   joinRows: ［結合］の表に書き出す行（Dictionary: table, parent, kind, label, cands, note）
+'   joinRows: ［結合］の表に書き出す行（Dictionary: table, parent, kind, label, cands, note。つながらない行は err）
+'   ON に「表.列 = 表.列」を手で書いてあれば、リレーションがなくても（クエリとでも）そのつなぎ方を使う
 Private Function BuildFrom(ByVal cn As Object, ByVal base As String, ByVal needed As Collection, ByRef errs As Collection, _
-                           ByVal choices As Object, ByVal joinRows As Collection) As String
+                           ByVal choices As Object, ByVal joinRows As Collection, ByVal canon As Object) As String
     Dim fks As Collection, fk As Variant, adj As Object, lbl As String, onSql As String
     Dim visited As Object, parentOf As Object, onOf As Object, labelOf As Object, queue As New Collection, order As New Collection
     Dim cur As String, e As Variant, other As String, t As Variant, include As Object, s As String, n As Long, x As String
     Dim chosen As Object, notes As Object, k As Variant, walk As Object, ok As Boolean, again As Boolean
     Dim placed As Object, seq As New Collection, progress As Boolean, it As Object, cands As Collection, found As Boolean
+    Dim t1 As String, c1 As String, t2 As String, c2 As String, lost As Boolean
 
     Set fks = GetRelations(cn)          ' リレーションと、リンクのテーブルへの制約なしの参照
     Set adj = NewDict()
@@ -1266,6 +1283,20 @@ Private Function BuildFrom(ByVal cn As Object, ByVal base As String, ByVal neede
         AddEdge adj, fk("fkTable"), fk("pkTable"), onSql, lbl
         AddEdge adj, fk("pkTable"), fk("fkTable"), onSql, lbl
     Next
+    ' ［結合］の ON に手で書いたつなぎ方（その行のテーブルと、ほかのテーブルかクエリの列）
+    If Not choices Is Nothing Then
+        For Each k In choices.Keys
+            If ParseOnText(cn, CStr(choices(k)), canon, t1, c1, t2, c2) Then
+                If LCase$(t1) = k Or LCase$(t2) = k Then
+                    lbl = t1 & "." & c1 & " = " & t2 & "." & c2
+                    onSql = Q(t1) & "." & Q(c1) & " = " & Q(t2) & "." & Q(c2)
+                    AddEdge adj, t1, t2, onSql, lbl
+                    AddEdge adj, t2, t1, onSql, lbl
+                    choices(k) = lbl              ' 名前の書き方を DB に合わせる
+                End If
+            End If
+        Next
+    End If
 
     Set visited = NewDict(): Set parentOf = NewDict(): Set onOf = NewDict(): Set labelOf = NewDict()
     visited(base) = True
@@ -1309,9 +1340,36 @@ Private Function BuildFrom(ByVal cn As Object, ByVal base As String, ByVal neede
 
     For Each t In needed
         If Not visited.Exists(t) Then
-            errs.Add "テーブル「" & t & "」は「" & base & "」とリレーションでつながっていません（テーブルのシートの「参照先」でリレーションを作ってください）"
+            errs.Add "「" & t & "」は「" & base & "」とリレーションでつながっていません。［結合］の表の「" & t & "」の行の ON に「" & t & ".列 = " & base & ".列」のように書くか、テーブルのシートの「参照先」でリレーションを作ってください"
+            lost = True
         End If
     Next
+    If lost Then
+        ' ［結合］の表に、つなぐテーブルを出す（つながらない行は ON を書いてもらう。書いてあった ON は残す）
+        Set it = NewDict()
+        it("table") = base: it("parent") = JOIN_BASE: it("kind") = "": it("label") = "": it("note") = ""
+        Set it("cands") = New Collection
+        joinRows.Add it
+        For Each t In needed
+            If StrComp(CStr(t), base, vbTextCompare) <> 0 Then
+                Set it = NewDict()
+                it("table") = CStr(t): it("parent") = "": it("kind") = "LEFT JOIN"
+                it("label") = ""
+                If Not choices Is Nothing Then
+                    If choices.Exists(LCase$(CStr(t))) Then it("label") = choices(LCase$(CStr(t)))
+                End If
+                Set it("cands") = New Collection
+                If visited.Exists(t) Then
+                    it("note") = ""
+                Else
+                    it("note") = "つながりません。ON に「" & t & ".列 = 相手.列」を書いてください"
+                    If Len(it("label")) > 0 Then it("note") = "ON「" & it("label") & "」ではつなげません（テーブルかクエリ.列 = 相手.列 の形で）"
+                    it("err") = True
+                End If
+                joinRows.Add it
+            End If
+        Next
+    End If
     If errs.Count > 0 Then Exit Function
 
     ' 要るテーブルから base までたどって、通るテーブルを集める。選んだつなぎ方で base に戻れない（輪になる）ときは、
@@ -1393,6 +1451,30 @@ Private Function BuildFrom(ByVal cn As Object, ByVal base As String, ByVal neede
         joinRows.Add it
     Next
     BuildFrom = s
+End Function
+
+' ON に書いた「表.列 = 表.列」を読む。どちらの表も DB のテーブルかクエリで、列もあるときだけ True（名前は DB の書き方に直す）
+Private Function ParseOnText(ByVal cn As Object, ByVal s As String, ByVal canon As Object, _
+                             ByRef t1 As String, ByRef c1 As String, ByRef t2 As String, ByRef c2 As String) As Boolean
+    Dim p As Long, info As Object
+    p = InStr(s, "=")
+    If p = 0 Then Exit Function
+    If InStr(p + 1, s, "=") > 0 Then Exit Function
+    If Not ParseTableCol(Left$(s, p - 1), t1, c1) Then Exit Function
+    If Not ParseTableCol(Mid$(s, p + 1), t2, c2) Then Exit Function
+    If c1 = "*" Or c2 = "*" Then Exit Function
+    If Not canon.Exists(t1) Or Not canon.Exists(t2) Then Exit Function
+    t1 = canon(t1): t2 = canon(t2)
+    If StrComp(t1, t2, vbTextCompare) = 0 Then Exit Function
+    On Error GoTo Bad
+    Set info = FindInfo(GetColumnInfos(cn, t1), c1)
+    If info Is Nothing Then Exit Function
+    c1 = info("name")
+    Set info = FindInfo(GetColumnInfos(cn, t2), c2)
+    If info Is Nothing Then Exit Function
+    c2 = info("name")
+    ParseOnText = True
+Bad:
 End Function
 
 Private Sub AddEdge(ByVal adj As Object, ByVal a As String, ByVal b As String, ByVal onSql As String, ByVal lbl As String)
