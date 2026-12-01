@@ -132,6 +132,14 @@ public class DlgWatch {
     $null = $xl.Run("Excess_BuildSheets")
 
     if (Test-Path $OutPath) { Remove-Item $OutPath -Force }
+    # 作成者などの名前をブックに残さない（公開するため）
+    $props = $wb.BuiltinDocumentProperties
+    foreach ($n in 'Author', 'Last Author', 'Company', 'Manager') {
+        try {
+            $p = [System.__ComObject].InvokeMember('Item', [System.Reflection.BindingFlags]::GetProperty, $null, $props, @($n))
+            [System.__ComObject].InvokeMember('Value', [System.Reflection.BindingFlags]::SetProperty, $null, $p, @(''))
+        } catch { }
+    }
     $wb.SaveAs($OutPath, 52)   # 52 = xlOpenXMLWorkbookMacroEnabled
     Write-Host "できました: $OutPath"
 }
@@ -147,3 +155,20 @@ finally {
     }
     Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+# 最終更新者は保存のときに Excel のユーザー名が入るので、ブックの中（docProps/core.xml）で空にする
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::Open($OutPath, 'Update')
+try {
+    $entry = $zip.GetEntry('docProps/core.xml')
+    if ($entry) {
+        $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+        $xml = $sr.ReadToEnd(); $sr.Close()
+        $xml = $xml -replace '<dc:creator>[^<]*</dc:creator>', '<dc:creator></dc:creator>' `
+                    -replace '<cp:lastModifiedBy>[^<]*</cp:lastModifiedBy>', '<cp:lastModifiedBy></cp:lastModifiedBy>'
+        $entry.Delete()
+        $sw = New-Object System.IO.StreamWriter($zip.CreateEntry('docProps/core.xml').Open(), (New-Object System.Text.UTF8Encoding($false)))
+        $sw.Write($xml); $sw.Close()
+    }
+}
+finally { $zip.Dispose() }
