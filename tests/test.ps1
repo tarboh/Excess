@@ -894,6 +894,48 @@ try {
     $null = F 'DropTableCore' '仕入先'
     Check 'リンクを外してもリンク先は残る' ((Msg) -like '*リンク「仕入先」を外しました*' -and (DbQ $src2 "SELECT COUNT(*) FROM 取引先") -eq 2 -and -not (HasSheet $wb 'T_仕入先') -and $nav.Range('A2').Text -like '*3 テーブル*') (Msg)
 
+    Write-Host "[16-3] CSV の取り込みと、クエリの結果をテーブルに"
+    function ColNames($t) {
+        $cn = New-Object -ComObject ADODB.Connection
+        $cn.Open("Provider=Microsoft.ACE.OLEDB.12.0;Data Source=$db")
+        $rs = $cn.Execute("SELECT * FROM [$t] WHERE 1=0")
+        $names = @(); for ($i = 0; $i -lt $rs.Fields.Count; $i++) { $names += $rs.Fields.Item($i).Name }
+        $rs.Close(); $cn.Close(); $names -join ','
+    }
+    # UTF-8（BOM なし）。先頭の 0・カンマ・改行・"" を含む値、空の値
+    $csv1 = Join-Path $work '取込商品.csv'
+    $text1 = "コード,名前,数量,単価,日付,メモ`n001,りんご,3,120.5,2026/04/01,""赤い, 甘い""`n002,みかん,10,80,2026-04-02,""1 行目`n2 行目""`n010,""ぶどう """"巨峰"""""",1,1500,2026/04/03,`n"
+    [IO.File]::WriteAllText($csv1, $text1, (New-Object Text.UTF8Encoding($false)))
+    $null = F 'ImportCsvCore' @($csv1, '取込商品')
+    Check 'CSV から新しいテーブルを作る（UTF-8）' ((Msg) -like '*「取込商品」を作り、3 件を取り込みました*UTF-8*' -and (HasSheet $wb 'T_取込商品') -and (ColNames '取込商品') -eq 'ID,コード,名前,数量,単価,日付,メモ') "$(Msg) / $(ColNames '取込商品')"
+    Check '型を値から推定する（先頭の 0 は文字、数・日付）' ((Query "SELECT コード FROM 取込商品 WHERE ID=1") -eq '001' -and (Query "SELECT 数量 FROM 取込商品 WHERE ID=2") -is [int] -and (Query "SELECT 単価 FROM 取込商品 WHERE ID=1") -eq 120.5 -and (Query "SELECT 日付 FROM 取込商品 WHERE ID=2") -is [datetime]) "$(Query 'SELECT 日付 FROM 取込商品 WHERE ID=2')"
+    Check '" で囲んだ値（カンマ・改行・""）と空の値' ((Query "SELECT メモ FROM 取込商品 WHERE ID=1") -eq '赤い, 甘い' -and (Query "SELECT メモ FROM 取込商品 WHERE ID=2") -eq "1 行目`n2 行目" -and (Query "SELECT 名前 FROM 取込商品 WHERE ID=3") -eq 'ぶどう "巨峰"' -and (Query "SELECT COUNT(*) FROM 取込商品 WHERE メモ IS NULL") -eq 1) "$(Query 'SELECT 名前 FROM 取込商品 WHERE ID=3')"
+    # Shift_JIS・CRLF で、今あるテーブルに見出しの名前で追加する（列の順番は違ってよい）
+    $csv2 = Join-Path $work '追加.csv'
+    [IO.File]::WriteAllText($csv2, "数量,名前`r`n5,もも`r`n""1,200"",すいか`r`n", [Text.Encoding]::GetEncoding(932))
+    $null = F 'ImportCsvCore' @($csv2, '取込商品')
+    Check '今あるテーブルに見出しの名前で追加（Shift_JIS・桁区切り）' ((Msg) -like '*「取込商品」に CSV の 2 件を追加しました*Shift_JIS*' -and (Query "SELECT COUNT(*) FROM 取込商品") -eq 5 -and (Query "SELECT 数量 FROM 取込商品 WHERE 名前='すいか'") -eq 1200) (Msg)
+    [IO.File]::WriteAllText($csv2, "名前,色`r`nかき,橙`r`n", [Text.Encoding]::GetEncoding(932))
+    $null = F 'ImportCsvCore' @($csv2, '取込商品')
+    Check 'テーブルにない見出しがあれば何も入れない' ((Msg) -like '*ない列があります*「色」*' -and (Query "SELECT COUNT(*) FROM 取込商品") -eq 5) (Msg)
+    [IO.File]::WriteAllText($csv2, "名前,数量`r`nかき,3`r`nなし,たくさん`r`n", [Text.Encoding]::GetEncoding(932))
+    $null = F 'ImportCsvCore' @($csv2, '取込商品')
+    Check '型に合わない値が 1 つでもあれば何も入れない' ((Msg) -like '*入れられない値*3 行目の「数量」（たくさん）*' -and (Query "SELECT COUNT(*) FROM 取込商品") -eq 5) (Msg)
+    # クエリで形を整えて、結果を新しいテーブルに
+    $null = F 'AddQueryCore' '取込の整形'
+    $qt = Sh 'Q_取込の整形'
+    Check 'クエリのシートに［結果をテーブルに］' (HasAction $qt 'Excess_QueryToTable')
+    Grid $qt @( @(, '取込商品.名前'), @('取込商品.数量', '個数') )
+    Sorts $qt @(, @('取込商品.数量', '降順'))
+    $null = F 'QueryToTableCore' @('取込の整形', '整形済み')
+    Check 'クエリの結果を新しいテーブルに保存（ID を先頭に、並べ替えの順で番号）' ((Msg) -like '*5 件を、テーブル「整形済み」に保存しました*' -and (ColNames '整形済み') -eq 'ID,名前,個数' -and (Query "SELECT 個数 FROM 整形済み WHERE ID=1") -eq 1200 -and (HasSheet $wb 'T_整形済み') -and (Query "SELECT COUNT(*) FROM 整形済み") -eq 5) "$(Msg) / $(ColNames '整形済み')"
+    $null = F 'QueryToTableCore' @('取込の整形', '整形済み')
+    Check '同じ名前のテーブルがあれば保存しない' ((Msg) -like '*もうあります*') (Msg)
+    $qt = $null; Release
+    $null = F 'DeleteQueryCore' '取込の整形'
+    $null = F 'DropTableCore' '整形済み'
+    $null = F 'DropTableCore' '取込商品'
+
     Write-Host "[17] 案件管理サンプル"
     $smp = Join-Path $work 'sample.accdb'
     $null = F 'BuildSampleAt' $smp

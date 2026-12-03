@@ -471,7 +471,7 @@ EH:
     Notify "リンク先を変えられませんでした。" & vbCrLf & ehMsg, vbExclamation
 End Function
 
-Private Function NameTaken(ByVal cn As Object, ByVal nm As String) As Boolean
+Public Function NameTaken(ByVal cn As Object, ByVal nm As String) As Boolean
     Dim v As Variant
     If TableExists(cn, nm) Then NameTaken = True: Exit Function
     For Each v In GetViewNames(cn)
@@ -968,10 +968,12 @@ Private Sub BuildNavSheet(ByVal ws As Worksheet)
     End If
     If canD Then x = PlaceButton(ws, "削除", "Excess_NavDropTable", ws.Range("B7"), 56, x, CLR_BUTTON_DANGER)
     ws.Rows(8).RowHeight = 26
+    x = 0
     If canC Then
-        x = PlaceButton(ws, "リンクを追加", "Excess_NavAddLink", ws.Range("B8"), 90, 0, RGB(91, 155, 213))
+        x = PlaceButton(ws, "リンクを追加", "Excess_NavAddLink", ws.Range("B8"), 90, x, RGB(91, 155, 213))
         x = PlaceButton(ws, "リンク先を変更", "Excess_NavRelink", ws.Range("B8"), 100, x, CLR_BUTTON_SUB)
     End If
+    x = PlaceButton(ws, "CSVを取り込む", "Excess_NavImportCsv", ws.Range("B8"), 100, x + 10, RGB(112, 173, 71))
 
     x = PlaceButton(ws, "開く", "Excess_NavOpenQuery", ws.Cells(6, NV_QUERY), 56, 0)
     x = 0

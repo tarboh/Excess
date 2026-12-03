@@ -26,7 +26,7 @@ As in Access, you open a database, pick an object from the list, and then open t
 | Sheet | What it does |
 | --- | --- |
 | DB | Opens an existing database, or creates a new one (Tool 1 only). After opening, Excess moves to the 一覧 sheet |
-| 一覧 (list) | Lists the database's tables (row count, column count, whether a form exists, link target) and queries (where each is stored, last result). From here you can add, rename and delete tables; add links and change link targets; and add, rename and delete queries. Double-click a name to open it |
+| 一覧 (list) | Lists the database's tables (row count, column count, whether a form exists, link target) and queries (where each is stored, last result). From here you can add, rename and delete tables; add links and change link targets; import CSV files; and add, rename and delete queries. Double-click a name to open it |
 | T_*table* | Manages one table. Column definitions are at the top and data is below. There is one sheet for each table you open |
 | Q_*query* | One query. The left side holds the tables that build the SQL: columns, conditions (grouped with AND / OR, NOT and nesting), sorts and joins. The right side shows the results. Double-click a result row to open the form for that data |
 | R_*query* | Query results written out by ［結果を別シートに］ (Results to a separate sheet), as an Excel table that you can filter. ［再実行］ (Run again) fetches the results again |
@@ -110,6 +110,27 @@ There are also three hidden sheets. Excess rebuilds all of them, so you never ne
 - If you move the linked file, choose it again with ［リンク先を変更］ (Change link target). The linked file is stored as a full path.
 - ［削除］ (Delete) only removes the link; the linked table and its data stay as they are.
 
+### Importing CSV files
+
+Press ［CSVを取り込む］ (Import CSV) on the 一覧 sheet, choose a file, and enter the name of the target table.
+
+- **A new name** creates a table whose columns are the CSV headers, with an ID column (AutoNumber primary key) added first. If the CSV already has an ID column, the added column is named 「取込ID」.
+  - Column types are guessed from the values:
+    - all integers → 長整数 (Long Integer);
+    - all numbers → 倍精度 (Double);
+    - all values like `2026/04/01` or `2026-04-01 9:30` → 日付/時刻 (Date/Time);
+    - anything else → テキスト (Text), or 長いテキスト (Long Text) if a value is longer than 255 characters.
+  - Values with a leading zero, such as `007`, stay text.
+  - If a type is wrong, change it on the table sheet and press ［定義を反映］.
+- **An existing table's name** appends the rows, matching columns by header name. The column order may differ; columns that are not in the CSV get blank or their default value. If a header has no matching column, nothing is imported and Excess tells you which one.
+- **Encoding:** the BOM if there is one; otherwise UTF-8 if the bytes are valid UTF-8; otherwise Shift_JIS.
+- **Delimiter:** comma. Tab is used for .tsv files, or when the first line has tabs and no commas.
+- **Quoted values:** values quoted with `"` may contain commas, line breaks and `""`.
+- **Empty values and numbers:** empty values become Null. In number columns, thousands separators such as `1,200` are removed.
+- **Checking:** every value is checked against its column type before anything is written. If any value does not fit, nothing is imported and Excess tells you the CSV line and column. The rows are written in one transaction; if the database returns an error, everything is rolled back.
+
+To reorder, rename or retype the columns, build a query on the imported table and press ［結果をテーブルに］ (Results to a table) on the query sheet to save the result as a new table (see "Query sheets" below).
+
 ### Query sheets (Q_)
 
 Create one with ［クエリを追加］ (Add query) on the 一覧 sheet. **The left side (columns A–F) holds the tables that build the SQL, and the right side (from column H) shows the results.**
@@ -184,6 +205,9 @@ Excess joins tables by following the relationships made with 「参照先」 on 
 
 - ［SQLを見る］ (View SQL) writes the SQL that was built to the SQL sheet.
 - ［DBに保存］ also saves the query as an Access query.
+- ［結果をテーブルに］ (Results to a table) creates a new table from the current results.
+  - The table keeps the result's columns and types.
+  - An ID column (AutoNumber primary key) is added first, numbered in the sort order. If the results already have an ID column, none is added.
 - Queries that exist only in the database (for example, ones made in Access) are also shown in the list. Open one to see its results.
 
 #### Results on a separate sheet (R_)
@@ -250,7 +274,7 @@ For Text, the size is the number of characters (1–255; blank means 255). For D
 
 - If the database file is in the same folder as the new workbook (or below it), the path is written as a relative path. Distribute the workbook and the database in the same folder, and it works as it is.
 - Table sheets (`T_`), the log, query results and result sheets (`R_`) are not written out. The query sheets' left-side tables and the form layouts are kept.
-- If creation is disabled in Tool 3, users cannot add or rename tables, change column definitions, or save queries to the database.
+- If creation is disabled in Tool 3, users cannot add or rename tables, change column definitions, save queries to the database, create tables from CSV files, or save results as tables. Appending a CSV file to an existing table is still allowed.
 - If deletion is disabled in Tool 3, users cannot delete tables or columns.
 - Tool 3's SQL sheet runs only SELECT statements (`SELECT ... INTO` is not allowed either). There is no button to open the database in Access.
 - The edition and its settings are stored in hidden names in the workbook. You cannot turn Tool 2 or Tool 3 back into Tool 1, or change Tool 3's settings; make a new one from Tool 1 instead.
@@ -277,7 +301,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 At the end of the build, the whole VBA project is compiled. If there is a syntax error, the build stops and shows the module name and line.
 
-The end-to-end test runs Excel in the background and checks 283 items. It covers creating a database, adding tables, changing column definitions, saving data, the list, queries, forms, the sample, and Tools 2 and 3:
+The end-to-end test runs Excel in the background and checks 292 items. It covers creating a database, adding tables, changing column definitions, saving data, the list, queries, forms, the sample, and Tools 2 and 3:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tests\test.ps1
@@ -295,6 +319,7 @@ src/
   modData.bas     Parameterized SQL, and converting cell values to column types
   modQuery.bas    Query sheets (building JOINs from relationships) and result sheets
   modQueryCond.bas Query conditions (building WHERE / HAVING from the group tree)
+  modCsv.bas      CSV import (detecting the encoding, guessing column types)
   modSql.bas      The SQL sheet
   modEdition.bas  Editions (Tool 1/2/3), which features are allowed, and writing out Tools 2 and 3
   modRecord.bas   Reading and writing one record at a time (used by forms)

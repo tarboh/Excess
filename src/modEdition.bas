@@ -279,7 +279,7 @@ Public Sub Excess_ApplyEdition(ByVal ed As Long, ByVal allowCreate As Boolean, _
             ws.Range("A3").Value = "［実行］で最新の結果を出します"
             If Not CanCreateTables() Then
                 For i = ws.Shapes.Count To 1 Step -1
-                    If InStr(ShapeAction(ws.Shapes(i)), "Excess_SaveQueryToDb") > 0 Then ws.Shapes(i).Delete
+                    If InStr(ShapeAction(ws.Shapes(i)), "Excess_SaveQueryToDb") > 0 Or InStr(ShapeAction(ws.Shapes(i)), "Excess_QueryToTable") > 0 Then ws.Shapes(i).Delete
                 Next
             End If
         End If

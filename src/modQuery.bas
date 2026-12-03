@@ -328,7 +328,10 @@ Public Function CreateQuerySheet(ByVal qn As String, ByVal cols As Collection, O
     x = PlaceButton(ws, "実行", "Excess_RunQuery", ws.Range("A2"), 70, 2)
     x = PlaceButton(ws, "SQLを見る", "Excess_PreviewQuerySql", ws.Range("A2"), 80, x, CLR_BUTTON_SUB)
     x = PlaceButton(ws, "結果を別シートに", "Excess_QueryToSheet", ws.Range("A2"), 110, x, CLR_BUTTON_SUB)
-    If CanCreateTables() Then x = PlaceButton(ws, "DBに保存", "Excess_SaveQueryToDb", ws.Range("A2"), 80, x, CLR_BUTTON_SUB)
+    If CanCreateTables() Then
+        x = PlaceButton(ws, "DBに保存", "Excess_SaveQueryToDb", ws.Range("A2"), 80, x, CLR_BUTTON_SUB)
+        x = PlaceButton(ws, "結果をテーブルに", "Excess_QueryToTable", ws.Range("A2"), 110, x, CLR_BUTTON_SUB)
+    End If
     x = PlaceButton(ws, "一覧へ", "Excess_GoList", ws.Range("A2"), 64, x + 10, CLR_BUTTON_SUB)
 
     ' 上のボタンと左の表を固定する（結果を右・下へ動かしても左の表が見える）
@@ -383,6 +386,7 @@ End Sub
 Public Sub UpgradeQuerySheet(ByVal ws As Worksheet)
     Dim raw As New Collection, last As Long, r As Long, c As Long, k As Long, a() As Variant, blank As Boolean
     Dim oldCols As Collection, cols As Collection, conds As Collection, sorts As Collection, sql As String, dbNote As String, qn As String
+    AddQueryToTableButton ws
     If CStr(ws.Range("A5").Value) = QC_COLS_MARK Then Exit Sub                            ' 今の形
     If CStr(ws.Cells(5, 8).Value) = "［列］" Then UpgradeFromGrid ws, 6, 13: Exit Sub     ' 右に横のデザイン（見出しあり）
     If CStr(ws.Cells(5, 8).Value) = "列" Then UpgradeFromGrid ws, 5, 12: Exit Sub         ' 右に横のデザイン（見出しなし）
@@ -1599,6 +1603,133 @@ Public Function WriteRecordset(ByVal rs As Object, ByVal ws As Worksheet, ByVal 
         Next
     End If
     WriteRecordset = nR
+End Function
+
+'==============================================================================
+' クエリの結果を新しいテーブルに保存する（CSV で取り込んだテーブルの形を整えるときなど）
+'   結果の列でテーブルを作り、ID（オートナンバーの主キー）を先頭に足す。結果に ID の列があれば足さない
+'==============================================================================
+Public Sub Excess_QueryToTable()
+    Dim ws As Worksheet, t As String
+    Set ws = ActiveQuerySheet()
+    If ws Is Nothing Then Exit Sub
+    If Denied(CanCreateTables(), "結果のテーブルへの保存") Then Exit Sub
+    t = AskName("クエリの結果を保存する、新しいテーブルの名前を入れてください。" & vbCrLf & vbCrLf & _
+                "結果の列でテーブルを作って今の結果を入れ、ID（オートナンバーの主キー）を先頭に足します（結果に ID の列があれば足しません）。", _
+                SheetQueryName(ws) & "_表")
+    If Len(t) > 0 Then QueryToTableCore SheetQueryName(ws), t
+End Sub
+
+' 前の形のシート（ボタンがない）には［結果をテーブルに］を足す
+Private Sub AddQueryToTableButton(ByVal ws As Worksheet)
+    Dim shp As Shape, x As Single, found As Boolean
+    If Not CanCreateTables() Then Exit Sub
+    On Error Resume Next                        ' 位置を読めない図形（入力規則のリストなど）は飛ばす
+    For Each shp In ws.Shapes
+        If InStr(ShapeAction(shp), "Excess_QueryToTable") > 0 Then found = True
+        If shp.Top < ws.Rows(3).Top And shp.Top >= ws.Rows(2).Top - 1 Then
+            If shp.Left + shp.Width > x Then x = shp.Left + shp.Width
+        End If
+    Next
+    On Error GoTo 0
+    If found Or x = 0 Then Exit Sub
+    PlaceButton ws, "結果をテーブルに", "Excess_QueryToTable", ws.Range("A2"), 110, x + 6 - ws.Range("A2").Left, CLR_BUTTON_SUB
+End Sub
+
+' クエリの結果をテーブル t に保存する（テストからも呼ぶ）
+Public Function QueryToTableCore(ByVal qn As String, ByVal t As String) As Boolean
+    Dim cn As Object, ws As Worksheet, sql As String, sources As Collection, errs As New Collection, noDesign As Boolean
+    Dim tmp As String, p As Long, v As Variant, isView As Boolean, cols As Collection, col As Variant, idCol As Object
+    Dim names As New Collection, n As Long, hasId As Boolean, tmpMade As Boolean, made As Boolean, e As String
+    On Error GoTo EH
+    If Denied(CanCreateTables(), "結果のテーブルへの保存") Then Exit Function
+    If Not RequireDb() Then Exit Function
+    p = Len(NameProblem(t))
+    If p > 0 Then Notify "テーブル名: " & NameProblem(t), vbExclamation: Exit Function
+    Set ws = FindQuerySheet(qn)
+    If ws Is Nothing Then Notify "クエリ「" & qn & "」のシートがありません。", vbExclamation: Exit Function
+    UpgradeQuerySheet ws
+    BeginBusy
+    Set cn = OpenConn()
+    If NameTaken(cn, t) Then
+        CloseConn cn
+        EndBusy
+        Notify "「" & t & "」という名前のテーブルかクエリが DB にもうあります。新しい名前にしてください。", vbExclamation
+        Exit Function
+    End If
+    sql = DesignSql(cn, ws, sources, errs, noDesign)
+    If errs.Count > 0 Then
+        CloseConn cn
+        EndBusy
+        ws.Activate
+        Notify "クエリ「" & qn & "」のデザインに問題があります（赤いセル）。" & vbCrLf & vbCrLf & JoinCollection(errs, vbCrLf, 20), vbExclamation
+        Exit Function
+    End If
+
+    ' まず結果を仮のテーブルに入れて、列の型を DB に決めてもらう
+    tmp = Left$("~ExcessTmp_" & t, 64)
+    On Error Resume Next
+    ExecSql cn, "DROP TABLE " & Q(tmp)          ' 前に残った仮のテーブル（一覧には出ない）
+    Err.Clear
+    On Error GoTo EH
+    If noDesign Then
+        For Each v In GetViewNames(cn)
+            If StrComp(v, qn, vbTextCompare) = 0 Then isView = True: qn = CStr(v)
+        Next
+        If isView Then
+            sql = "SELECT * INTO " & Q(tmp) & " FROM " & Q(qn)
+        Else
+            sql = Trim$(QuerySqlOf(ws))
+            If Len(sql) = 0 Then Err.Raise vbObjectError + 3003, "Excess", "クエリ「" & qn & "」に列がありません。"
+            Do While Right$(sql, 1) = ";" Or Right$(sql, 1) = vbLf Or Right$(sql, 1) = vbCr
+                sql = Trim$(Left$(sql, Len(sql) - 1))
+            Loop
+            sql = "SELECT q.* INTO " & Q(tmp) & " FROM (" & sql & ") AS q"
+        End If
+    Else
+        p = InStr(sql, vbCrLf & "FROM ")
+        sql = Left$(sql, p - 1) & vbCrLf & "INTO " & Q(tmp) & Mid$(sql, p)
+    End If
+    ExecSql cn, sql
+    tmpMade = True
+
+    ' 仮のテーブルと同じ列で作り直す（ID を先頭に）
+    Set cols = DbTableDef(cn, tmp)
+    For Each col In cols
+        If StrComp(col("name"), "ID", vbTextCompare) = 0 Then hasId = True
+        If Left$(col("type"), 1) = "(" Then Err.Raise vbObjectError + 3004, "Excess", "列「" & col("name") & "」の型 " & col("type") & " はテーブルに保存できません。"
+        names.Add Q(col("name"))
+    Next
+    If Not hasId Then
+        Set idCol = NewColDef("ID", "オートナンバー", "", True, False, "", "", "", "")
+        e = CheckColDef(idCol)
+        If cols.Count > 0 Then cols.Add idCol, , 1 Else cols.Add idCol
+    End If
+    ExecSql cn, BuildCreateSql(t, cols)
+    made = True
+    ExecSql cn, "INSERT INTO " & Q(t) & " (" & JoinCollection(names, ", ") & ") SELECT " & JoinCollection(names, ", ") & " FROM " & Q(tmp)
+    ExecSql cn, "DROP TABLE " & Q(tmp)
+    tmpMade = False
+    n = CountRows(cn, t)
+    WriteLog "結果をテーブルに", qn & " → " & t & ": " & n & " 件"
+    RefreshNavCore cn
+    OpenTableSheet cn, t
+    CloseConn cn
+    EndBusy
+    Notify "クエリ「" & qn & "」の結果 " & n & " 件を、テーブル「" & t & "」に保存しました。" & _
+           IIf(hasId, vbCrLf & "（結果に ID の列があるので、主キーは足していません。テーブルのシートで主キーを決めてください）", "")
+    QueryToTableCore = True
+    Exit Function
+EH:
+    Dim ehMsg As String: ehMsg = Err.Description
+    On Error GoTo -1
+    On Error Resume Next
+    If made Then ExecSql cn, "DROP TABLE " & Q(t)
+    If tmpMade Then ExecSql cn, "DROP TABLE " & Q(tmp)
+    On Error GoTo 0
+    EndBusy
+    CloseConn cn
+    Notify "結果をテーブルに保存できませんでした。" & vbCrLf & ehMsg, vbExclamation
 End Function
 
 '==============================================================================
